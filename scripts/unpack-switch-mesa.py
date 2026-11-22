@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 import sys
 import zipfile
 
-SDK_SHA256 = "6c919eb1bbb7df5729940b5b4ecaa5e0daaa05bd06ebde9f5b676ce6c3eff04b"
+SDK_SHA256 = "4d33714708da929d3142fa105f3cbe5e077c3556af37b9d1edf0e2b4ad19f03c"
 
 
 def main():
@@ -19,7 +19,7 @@ def main():
         raise SystemExit("usage: unpack-switch-mesa.py ARCHIVE DESTINATION [SHA256 [NAME]]")
     archive, destination = Path(sys.argv[1]), Path(sys.argv[2])
     expected = sys.argv[3] if len(sys.argv) > 3 else SDK_SHA256
-    name = sys.argv[4] if len(sys.argv) > 4 else "mesa-26.2.7-switch-unified-horizon-sdk.zip"
+    name = sys.argv[4] if len(sys.argv) > 4 else "mesa-26.3.1-switch-unified-horizon-sdk.zip"
     with archive.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     if digest != expected:

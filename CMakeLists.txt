@@ -207,7 +207,7 @@ if(USE_LIBNX AND NINTENDO_SWITCH2)
 	add_compile_definitions(PPSSPP_SWITCH2 NO_MMAP MASKED_PSP_MEMORY)
 	# The Switch 2 Mesa SDK prefix (with uam2rt): its libEGL.a and libvulkan.a are linker scripts that name the archives
 	# beside them. The Switch portlibs that only use the C library (zstd, expat, zlib...) come after.
-	set(SWITCH2_MESA_PREFIX "" CACHE PATH "portlibs/switch2 of mesa-26.2.7-switch2-horizon-sdk.zip, with uam2rt")
+	set(SWITCH2_MESA_PREFIX "" CACHE PATH "portlibs/switch2 of mesa-26.3.1-switch2-horizon-sdk.zip, with uam2rt")
 	if(SWITCH2_MESA_PREFIX)
 		link_directories(BEFORE "${SWITCH2_MESA_PREFIX}/lib")
 	endif()
