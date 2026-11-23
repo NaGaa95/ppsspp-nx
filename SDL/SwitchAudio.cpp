@@ -15,6 +15,7 @@
 #include "Common/Log.h"
 #include "Common/System/NativeApp.h"
 #include "Common/Thread/ThreadUtil.h"
+#include "Common/switch_audren.h"
 
 namespace SwitchAudio {
 namespace {
@@ -120,3 +121,56 @@ void Stop() {
 }
 
 }  // namespace SwitchAudio
+
+namespace SwitchAudioRenderer {
+namespace {
+
+// Three periods queued, as with audout
+constexpr int kBufferCount = 3;
+
+SwitchAudren *g_audren = nullptr;
+std::thread g_thread;
+std::atomic<bool> g_running{false};
+
+void Run() {
+	SetCurrentThreadName("SwitchAudren");
+	SetCurrentThreadAffinity(ThreadAffinityRole::AUDIO);
+	while (g_running) {
+		int16_t *samples = switchAudrenAcquire(g_audren, 100'000'000ULL);
+		if (!samples) {
+			continue;
+		}
+		NativeMix(samples, SwitchAudio::kPeriodFrames, SwitchAudio::kSampleRate, nullptr);
+		switchAudrenSubmit(g_audren, samples);
+	}
+}
+
+}  // namespace
+
+bool Start() {
+	if (g_running) {
+		return true;
+	}
+	uint32_t result = 0;
+	g_audren = switchAudrenOpen(SwitchAudio::kSampleRate, SwitchAudio::kPeriodFrames, kBufferCount, &result);
+	if (!g_audren) {
+		ERROR_LOG(Log::Audio, "The audio renderer could not start: 0x%x", result);
+		return false;
+	}
+	g_running = true;
+	g_thread = std::thread(Run);
+	INFO_LOG(Log::Audio, "audren: %d Hz, %d buffers of %d frames", SwitchAudio::kSampleRate, kBufferCount, SwitchAudio::kPeriodFrames);
+	return true;
+}
+
+void Stop() {
+	if (!g_running) {
+		return;
+	}
+	g_running = false;
+	g_thread.join();
+	switchAudrenClose(g_audren);
+	g_audren = nullptr;
+}
+
+}  // namespace SwitchAudioRenderer

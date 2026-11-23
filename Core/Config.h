@@ -458,6 +458,8 @@ public:
 	// Sound
 	bool bEnableSound;
 	int iSDLAudioBufferSize;
+	// Switch: 0 the audio renderer (audren), 1 audout
+	int iSwitchAudioBackend = 0;
 	int iAudioBufferSize;
 	bool bFillAudioGaps;
 	int iAudioPlaybackMode;

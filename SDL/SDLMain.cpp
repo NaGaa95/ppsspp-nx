@@ -795,9 +795,14 @@ static void PollSDLMicrophone() {
 // Must be called after NativeInit().
 static void InitSDLAudioDevice(const std::string &name = "") {
 #if PPSSPP_PLATFORM(SWITCH)
-	// audout keeps less audio queued than devkitPro's SDL driver, the fallback.
 	g_retFmt = { SDL_AUDIO_S16, 2, SwitchAudio::kSampleRate };
 	g_audioFramesPerBuffer = SwitchAudio::kPeriodFrames;
+	// The audio renderer (the default), with no fallback: SDL's driver uses it too
+	if (g_Config.iSwitchAudioBackend == 0) {
+		SwitchAudioRenderer::Start();
+		return;
+	}
+	// audout keeps less audio queued than devkitPro's SDL driver, the fallback.
 	if (SwitchAudio::Start()) {
 		return;
 	}
@@ -888,6 +893,7 @@ static void InitSDLAudioDevice(const std::string &name = "") {
 
 static void StopSDLAudioDevice() {
 #if PPSSPP_PLATFORM(SWITCH)
+	SwitchAudioRenderer::Stop();
 	SwitchAudio::Stop();
 #endif
 	if (audioStream) {

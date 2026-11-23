@@ -171,7 +171,7 @@ inline const std::vector<std::string_view> &LauncherSettingKeys(std::string_view
 		"AnalogAltSpeedPercent",
 	};
 	static const std::vector<std::string_view> audio{
-		"Enable", "GameVolume", "ReverbRelativeVolume", "AltSpeedRelativeVolume", "AchievementVolume", "AudioSyncMode", "FillAudioGaps",
+		"SwitchAudioBackend", "Enable", "GameVolume", "ReverbRelativeVolume", "AltSpeedRelativeVolume", "AchievementVolume", "AudioSyncMode", "FillAudioGaps",
 	};
 	static const std::vector<std::string_view> system{
 		"PSPModel", "NickName", "GameLanguage", "ButtonPreference", "ParamTimeFormat", "ParamDateFormat", "DayLightSavings", "MemStickSize",

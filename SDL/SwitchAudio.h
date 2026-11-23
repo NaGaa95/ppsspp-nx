@@ -15,3 +15,12 @@ bool Start();
 void Stop();
 
 }  // namespace SwitchAudio
+
+// Plays NativeMix through the audio renderer (audren): one voice that the audio DSP mixes, fed in the
+// same periods as audout.
+namespace SwitchAudioRenderer {
+
+bool Start();
+void Stop();
+
+}  // namespace SwitchAudioRenderer

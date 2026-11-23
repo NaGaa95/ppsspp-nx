@@ -1215,6 +1215,9 @@ static int DefaultAndroidAudioApi() {
 }
 
 static constexpr const char *androidAudioApiNames[] = { "AAudio", "OpenSL ES" };
+#if PPSSPP_PLATFORM(SWITCH)
+static constexpr const char *switchAudioBackendNames[] = { "audren", "audout" };
+#endif
 static constexpr const char *audioPlaybackModes[] = { "Smooth (reduces artifacts)", "Classic (lowest latency)" };
 
 static constexpr ConfigSetting soundSettings[] = {
@@ -1227,6 +1230,10 @@ static constexpr ConfigSetting soundSettings[] = {
 	ConfigSetting("AndroidAudioMMap", SETTING(g_Config, bAndroidAudioMMap), true, CfgFlag::DEFAULT)
 		.Label(I18NCat::AUDIO, "Low-latency audio (MMAP)"),
 	ConfigSetting("AudioBufferSize", SETTING(g_Config, iSDLAudioBufferSize), 256, CfgFlag::DEFAULT),
+#if PPSSPP_PLATFORM(SWITCH)
+	ConfigSetting("SwitchAudioBackend", SETTING(g_Config, iSwitchAudioBackend), 0, CfgFlag::DEFAULT)
+		.Label(I18NCat::AUDIO, "Audio backend").Choices(switchAudioBackendNames),
+#endif
 
 	ConfigSetting("FillAudioGaps", SETTING(g_Config, bFillAudioGaps), true, CfgFlag::DEFAULT)
 		.Label(I18NCat::AUDIO, "Fill audio gaps"),
