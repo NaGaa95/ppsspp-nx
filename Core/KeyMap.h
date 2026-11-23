@@ -211,6 +211,11 @@ namespace KeyMap {
 	// mappings load (and so saved that way next time). Must be set before the config loads.
 	void SetLegacyAxisRemap(InputDeviceID deviceId, const AxisRemap *remaps, size_t count);
 
+	// Every mapping of fromDevice gets a copy for toDevice (a second gamepad driving the same PSP
+	// controls), until RemoveDeviceMappings(toDevice). Neither is saved unless the mappings are.
+	void CopyDeviceMappings(InputDeviceID fromDevice, InputDeviceID toDevice);
+	void RemoveDeviceMappings(InputDeviceID deviceId);
+
 	void LoadFromIni(IniFile &iniFile);
 	void SaveToIni(IniFile &iniFile);
 	void ClearAllMappings();

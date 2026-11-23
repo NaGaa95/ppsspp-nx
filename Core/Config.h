@@ -341,6 +341,8 @@ public:
 	// Switch 2, docked: frame generation switches the TV to 120 Hz (1440p or 1080p) so a 60 FPS game is doubled to
 	// 120 FPS. Off, the TV keeps its resolution at 60 Hz and only 30 FPS games are doubled.
 	bool bSwitchFrameGeneration120Hz = false;
+	// Switch 2: what GameShare's guest console plays, 0 the PSP's controls with this console, 1 the controls alone
+	int iSwitchGameSharePlayer = 0;
 
 	bool bSoftwareRendering;
 	bool bSoftwareDisableDithering;

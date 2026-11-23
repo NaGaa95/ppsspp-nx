@@ -704,6 +704,10 @@ private:
 	bool presentFailureLogged_ = false;
 	uint64_t startedAt_ = 0;
 	Result result_;
+#if defined(__SWITCH2__)
+	// Minus on the game: it starts with a GameShare session
+	bool gameShare_ = false;
+#endif
 };
 
 static bool HasSettingUI(const ConfigSetting *setting) {
@@ -2268,7 +2272,11 @@ void Launcher::Footer(UiText rawvalue) {
 	std::string_view value = rawvalue;
 	std::string libraryHints;
 	if (value.empty()) {
+#if defined(__SWITCH2__)
+		for (const auto &hint : {std::pair{"A", "Launch"}, {"Y", "Game menu"}, {"-", "GameShare"}, {"L / R", "View"}, {"+", "Settings"}, {"B", "Quit"}}) {
+#else
 		for (const auto &hint : {std::pair{"A", "Launch"}, {"Y", "Game menu"}, {"L / R", "View"}, {"+", "Settings"}, {"B", "Quit"}}) {
+#endif
 			if (!libraryHints.empty()) {
 				libraryHints += "        ";
 			}
@@ -5751,6 +5759,11 @@ void Launcher::Controls(Entry *entry) {
 							  [&](int) { g_Config.bAllowMappingCombos = !g_Config.bAllowMappingCombos; }},
 							 {"Strict combo input order", g_Config.bStrictComboOrder ? "On" : "Off",
 							  [&](int) { g_Config.bStrictComboOrder = !g_Config.bStrictComboOrder; }},
+#if defined(__SWITCH2__)
+							 // Minus on a game: another console plays it too (Shared), or alone (Guest only)
+							 {"GameShare player", g_Config.iSwitchGameSharePlayer == 1 ? "Guest only" : "Shared",
+							  [&](int) { g_Config.iSwitchGameSharePlayer = g_Config.iSwitchGameSharePlayer == 1 ? 0 : 1; }},
+#endif
 							 {"Restore default mapping", ">",
 							  [&](int) {
 								  if (Ask("Restore controls?", "Replace the current controller bindings")) {
@@ -6275,10 +6288,27 @@ Result Launcher::Run() {
 			if (Button(event, SDL_GAMEPAD_BUTTON_START, SDLK_S)) {
 				Settings();
 			}
+#if defined(__SWITCH2__)
+			// Minus starts the highlighted game with GameShare; X searches
+			if (Button(event, SDL_GAMEPAD_BUTTON_NORTH, SDLK_F)) {
+				Prompt("Search library", &search_);
+				FilterLibrary();
+			}
+			if (Button(event, SDL_GAMEPAD_BUTTON_BACK, SDLK_G) && !headerFocus_ && !visible_.empty()) {
+				if (Ask("GameShare", "Play this game with another Nintendo Switch or Nintendo Switch 2 console? kaiHEN must be running in a game that supports GameShare.")) {
+					gameShare_ = true;
+					LaunchFile(games_[visible_[selection_]].path);
+					if (result_.action != Action::Launch) {
+						gameShare_ = false;
+					}
+				}
+			}
+#else
 			if (Button(event, SDL_GAMEPAD_BUTTON_BACK, SDLK_F)) {
 				Prompt("Search library", &search_);
 				FilterLibrary();
 			}
+#endif
 			if (Button(event, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDLK_Q)) {
 				view_ = (view_ + 2) % 3;
 				FilterLibrary();
@@ -6385,6 +6415,9 @@ Result Launcher::Run() {
 		RenderLibrary();
 	}
 	if (result_.action == Action::Launch) {
+#if defined(__SWITCH2__)
+		result_.gameshare = gameShare_;
+#endif
 		const std::string key = ArtKey(Path(result_.path));
 		recentKeys_.erase(std::remove(recentKeys_.begin(), recentKeys_.end(), key), recentKeys_.end());
 		recentKeys_.insert(recentKeys_.begin(), key);

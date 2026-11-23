@@ -104,6 +104,7 @@ SDLJoystick *joystick = NULL;
 #include "UI/SwitchUpdate.h"
 #include "Common/SwitchSaltyNX.h"
 #if defined(__SWITCH2__)
+#include "Common/nx2_gameshare.h"
 #include "Common/nx2_platform.h"
 #include "Core/Util/RecentFiles.h"
 #endif
@@ -705,6 +706,10 @@ static void sdl_mixaudio_callback(void *userdata, SDL_AudioStream *stream, int a
 	thread_local std::vector<int16_t> mixBuf;
 	mixBuf.resize(frames * 2);
 	NativeMix(mixBuf.data(), frames, g_sampleRate, userdata);
+#if defined(__SWITCH2__)
+	// GameShare's guest with a screen of its own hears the game too
+	nx2GameShareWriteGuestAudioRate(mixBuf.data(), frames, g_sampleRate);
+#endif
 	SDL_PutAudioStreamData(stream, mixBuf.data(), (int)(mixBuf.size() * sizeof(int16_t)));
 }
 

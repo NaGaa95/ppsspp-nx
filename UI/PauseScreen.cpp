@@ -65,6 +65,7 @@
 #include "UI/EmuScreen.h"
 #include "UI/PauseScreen.h"
 #if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+#include "SDL/SwitchGameShare.h"
 #include "UI/SwitchUIStyle.h"
 #include "Common/SwitchUIColors.h"
 #endif
@@ -931,6 +932,13 @@ void GamePauseScreen::CreateViews() {
 #if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
 	CheckBox *playBehind = mainGroup->Add(new CheckBox(&g_Config.bRunBehindPauseMenu, "Run game behind menu"));
 	playBehind->SetEnabledFunc([this] { return !MustRunBehind(); });
+	if (SwitchGameShare::Active()) {
+		// GameShare: the other console plays alone, or with this console
+		static bool gameShareGuestOnly;
+		gameShareGuestOnly = SwitchGameShare::GuestOnly();
+		CheckBox *guestOnly = mainGroup->Add(new CheckBox(&gameShareGuestOnly, "GameShare: other console plays alone"));
+		guestOnly->OnClick.Add([](UI::EventParams &) { SwitchGameShare::SetGuestOnly(gameShareGuestOnly); });
+	}
 #endif
 	Choice *exit;
 	if (g_Config.bPauseMenuExitsEmulator) {

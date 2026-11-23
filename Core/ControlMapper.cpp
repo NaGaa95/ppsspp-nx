@@ -717,6 +717,20 @@ bool ControlMapper::UpdatePSPState(const InputMapping &changedMapping, double no
 	return keyInputUsed;
 }
 
+bool ControlMapper::BlocksGameInput(const InputMapping &mapping) const {
+	if ((int)mapping.deviceId != blockedGameDevice_.load(std::memory_order_relaxed)) {
+		return false;
+	}
+	std::vector<int> pspKeys;
+	KeyMap::InputMappingToPspButton(mapping, &pspKeys);
+	for (int pspKey : pspKeys) {
+		if (pspKey < VIRTKEY_FIRST || (pspKey >= VIRTKEY_AXIS_X_MIN && pspKey <= VIRTKEY_AXIS_RIGHT_Y_MAX)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool ControlMapper::Key(const KeyInput &key) {
 	if ((key.flags & KeyInputFlags::DOWN) && (key.flags & KeyInputFlags::IS_REPEAT)) {
 		// The key is already down. Taking the repeat as a press would trigger its action again
@@ -734,7 +748,7 @@ bool ControlMapper::Key(const KeyInput &key) {
 	}
 
 	if (key.flags & KeyInputFlags::DOWN) {
-		curInput_[mapping] = { 1.0f, now };
+		curInput_[mapping] = { BlocksGameInput(mapping) ? 0.0f : 1.0f, now };
 	} else if (key.flags & KeyInputFlags::UP) {
 		curInput_[mapping] = { 0.0f, now};
 	}
@@ -810,10 +824,13 @@ void ControlMapper::Axis(const AxisInput *axes, size_t count) {
 
 	KeyMap::LockMappings();
 	for (size_t i = 0; i < count; i++) {
-		const AxisInput &axis = axes[i];
+		AxisInput axis = axes[i];
 
 		if (axis.deviceId == DEVICE_ID_MOUSE && !g_Config.bMouseControl) {
 			continue;
+		}
+		if (BlocksGameInput(InputMapping(axis.deviceId, axis.axisId, axis.value >= 0.0f ? 1 : -1))) {
+			axis.value = 0.0f;
 		}
 
 		size_t deviceIndex = (size_t)axis.deviceId;  // this wraps -1 up high, so will get rejected on the next line.

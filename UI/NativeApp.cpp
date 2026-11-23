@@ -148,6 +148,7 @@
 #include "UI/DriverManagerScreen.h"
 #include "UI/GameInfoCache.h"
 #if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+#include "SDL/SwitchGameShare.h"
 #include "SDL/SwitchLauncher.h"
 #include "SDL/SwitchTextDrawer.h"
 #include "Common/UI/Root.h"
@@ -982,6 +983,7 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 			boot_filename = Path(launch.path);
 			boot_mountIso = Path(launch.mountIso);
 			launcherUmdAutoboot = launch.umdAutoboot;
+			SwitchGameShare::Configure(launch.gameshare);
 		} else if (launch.action == SwitchLauncher::Action::Restart) {
 			System_RestartApp("");
 		} else {
@@ -1283,6 +1285,10 @@ bool CreateGlobalPipelines() {
 
 void NativeShutdownGraphics(GraphicsContext *graphicsContext) {
 	INFO_LOG(Log::System, "NativeShutdownGraphics begin");
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+	// (its guest screen goes with the renderer, and the guest's mappings before the config is saved)
+	SwitchGameShare::End(g_draw);
+#endif
 
 #if !PPSSPP_PLATFORM(UWP)
 	SaveFixedSPIRVCache();
@@ -1363,6 +1369,14 @@ void NativeFrame(GraphicsContext *graphicsContext) {
 			return;
 		}
 	}
+
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+	// GameShare: the session the launcher asked for starts before the game runs; a cancelled
+	// matchmaking goes back to the launcher
+	if (!SwitchGameShare::Frame(g_draw)) {
+		System_RestartApp("");
+	}
+#endif
 
 	double startTime = time_now_d();
 

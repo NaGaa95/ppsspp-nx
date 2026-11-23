@@ -522,6 +522,10 @@ public:
 	// They use the main swapchain's format, and don't pace the frame. Resizing and destroying wait for the GPU.
 	VKRSwapchain *CreateExtraSwapchain(WindowSystem winsys, void *data1, void *data2, int width, int height, std::string *error);
 	void DestroyExtraSwapchain(VKRSwapchain *swapchain);
+#if defined(__SWITCH2__)
+	// GameShare's guest screen: an extra swapchain that gets a copy of every frame's backbuffer (null: none)
+	void SetMirrorSwapchain(VKRSwapchain *swapchain) { queueRunner_.SetMirrorSwapchain(swapchain); }
+#endif
 	void ResizeExtraSwapchain(VKRSwapchain *swapchain, int width, int height);
 
 	bool HasBackbuffers() {

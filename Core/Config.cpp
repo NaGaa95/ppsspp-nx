@@ -1484,6 +1484,9 @@ static constexpr ConfigSetting controlSettings[] = {
 	ConfigSetting("RightStickFaceButtons", SETTING(g_Config, bRightStickFaceButtons), &DefaultRightStickFaceButtons, CfgFlag::PER_GAME),
 
 	ConfigSetting("AllowMappingCombos", SETTING(g_Config, bAllowMappingCombos), false, CfgFlag::DEFAULT),
+#if defined(__SWITCH2__)
+	ConfigSetting("SwitchGameSharePlayer", SETTING(g_Config, iSwitchGameSharePlayer), 0, CfgFlag::DEFAULT),
+#endif
 	ConfigSetting("StrictComboOrder", SETTING(g_Config, bStrictComboOrder), false, CfgFlag::DEFAULT),
 
 	ConfigSetting("UseMouse", SETTING(g_Config, bMouseControl), false, CfgFlag::PER_GAME)

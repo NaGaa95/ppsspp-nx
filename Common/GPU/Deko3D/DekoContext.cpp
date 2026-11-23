@@ -449,6 +449,20 @@ private:
 	void ResetRenderBindings();
 	void UpdateFrameGeneration();
 	bool PresentImage(const DkImage &image, uint32_t width, uint32_t height);
+#if defined(__SWITCH2__)
+public:
+	bool OpenGuestScreen(void *window);
+	void CloseGuestScreen();
+private:
+	// The frame's final image scaled into the guest screen's image (recorded in the frame's commands;
+	// -1 without a guest screen), presented after the frame
+	int RecordGuestCopy(const DkImage &source, uint32_t width, uint32_t height);
+	void PresentGuestCopy(int slot);
+	dk::UniqueMemBlock guestMemory_;
+	std::array<dk::Image, 2> guestImages_;
+	dk::UniqueSwapchain guestSwapchain_;
+	uint32_t guestWidth_ = 0, guestHeight_ = 0;
+#endif
 	bool ReportQueueFault(const char *operation);
 	dk::UniqueMemBlock AllocateOrReclaim(uint32_t size, uint32_t flags, const char *tag);
 	void ReclaimMemory();
@@ -1066,6 +1080,78 @@ bool Context::PresentImage(const DkImage &image, uint32_t width, uint32_t height
 	return true;
 }
 
+#if defined(__SWITCH2__)
+bool Context::OpenGuestScreen(void *window) {
+	CloseGuestScreen();
+	if (R_FAILED(nwindowGetDimensions((NWindow *)window, &guestWidth_, &guestHeight_)) || !guestWidth_ || !guestHeight_) {
+		return false;
+	}
+	dk::ImageLayout layout;
+	dk::ImageLayoutMaker{device_->device}
+		.setFormat(DkImageFormat_RGBA8_Unorm)
+		.setDimensions(guestWidth_, guestHeight_)
+		.setFlags(DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine)
+		.initialize(layout);
+	const uint32_t size = ((uint32_t)layout.getSize() + layout.getAlignment() - 1) & ~(layout.getAlignment() - 1);
+	guestMemory_ = dk::MemBlockMaker{device_->device, (uint32_t)((size * guestImages_.size() + DK_MEMBLOCK_ALIGNMENT - 1) & ~(DK_MEMBLOCK_ALIGNMENT - 1))}
+					   .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
+					   .create();
+	if (!guestMemory_) {
+		return false;
+	}
+	std::array<DkImage const *, 2> images{};
+	for (size_t i = 0; i < guestImages_.size(); ++i) {
+		guestImages_[i].initialize(layout, guestMemory_, (uint32_t)(size * i));
+		images[i] = &guestImages_[i];
+	}
+	// (the guest's window paces itself: no nx2 display pacing here)
+	guestSwapchain_ = dk::SwapchainMaker{device_->device, window, images}.create();
+	if (!guestSwapchain_) {
+		guestMemory_ = nullptr;
+		return false;
+	}
+	INFO_LOG(Log::G3D, "Deko3D: GameShare guest screen %ux%u", guestWidth_, guestHeight_);
+	return true;
+}
+
+void Context::CloseGuestScreen() {
+	if (!guestSwapchain_ && !guestMemory_) {
+		return;
+	}
+	if (device_ && device_->queue && !device_->queue.isInErrorState()) {
+		Submit(true);
+		device_->queue.waitIdle();
+	}
+	guestSwapchain_ = nullptr;
+	guestMemory_ = nullptr;
+}
+
+int Context::RecordGuestCopy(const DkImage &source, uint32_t width, uint32_t height) {
+	if (!guestSwapchain_ || device_->queue.isInErrorState()) {
+		return -1;
+	}
+	const int slot = device_->queue.acquireImage(guestSwapchain_);
+	if (slot < 0 || slot >= (int)guestImages_.size()) {
+		return -1;
+	}
+	DkImageView sourceView, destination;
+	dkImageViewDefaults(&sourceView, &source);
+	dkImageViewDefaults(&destination, &guestImages_[slot]);
+	const DkImageRect sourceRect{0, 0, 0, width, height, 1};
+	const DkImageRect guestRect{0, 0, 0, guestWidth_, guestHeight_, 1};
+	auto commands = Commands();
+	commands.barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+	commands.blitImage(sourceView, sourceRect, destination, guestRect, DkBlitFlag_FilterLinear);
+	return slot;
+}
+
+void Context::PresentGuestCopy(int slot) {
+	if (slot >= 0 && guestSwapchain_) {
+		device_->queue.presentImage(guestSwapchain_, slot);
+	}
+}
+#endif
+
 void Context::EndFrame() {}
 
 void Context::Present(PresentMode mode) {
@@ -1116,6 +1202,10 @@ void Context::Present(PresentMode mode) {
 #else
 		swapchain_.setSwapInterval(generated || mode == PresentMode::FIFO ? 1 : 0);
 #endif
+#if defined(__SWITCH2__)
+		// (the guest gets the real frame only)
+		const int guestSlot = RecordGuestCopy(generatedDisplay_->image, generatedDisplay_->Width(), generatedDisplay_->Height());
+#endif
 		const auto presentStart = std::chrono::steady_clock::now();
 		bool presented = !generated || PresentImage(*frameGenerator_->GeneratedImage(), generatedDisplay_->Width(), generatedDisplay_->Height());
 		presented = presented && PresentImage(generatedDisplay_->image, generatedDisplay_->Width(), generatedDisplay_->Height());
@@ -1129,11 +1219,18 @@ void Context::Present(PresentMode mode) {
 			}
 			device_->queue.flush();
 		}
+#if defined(__SWITCH2__)
+		PresentGuestCopy(guestSlot);
+#endif
 	} else {
 #if defined(__SWITCH2__)
 		nx2DisplayApply(mode == PresentMode::FIFO ? 1 : 0);
 #else
 		swapchain_.setSwapInterval(mode == PresentMode::FIFO ? 1 : 0);
+#endif
+#if defined(__SWITCH2__)
+		const int guestSlot =
+			acquired_ >= 0 ? RecordGuestCopy(backbuffers_[acquired_]->image, backbuffers_[acquired_]->Width(), backbuffers_[acquired_]->Height()) : -1;
 #endif
 		Submit(false);
 		if (ReportQueueFault("present")) {
@@ -1143,6 +1240,9 @@ void Context::Present(PresentMode mode) {
 			device_->queue.presentImage(swapchain_, acquired_);
 			saltynx_frame(1);
 			acquired_ = -1;
+#if defined(__SWITCH2__)
+			PresentGuestCopy(guestSlot);
+#endif
 		} else {
 			// Offscreen/upload-only frames have no present operation to flush them.
 			device_->queue.flush();
@@ -2480,6 +2580,10 @@ void Deko3DBindUniform(DrawContext *draw, unsigned binding, const void *data, si
 	static_cast<Context *>(draw)->BindUniform(binding, data, size);
 }
 void Deko3DSetDepthClamp(DrawContext *draw, bool enabled) { static_cast<Context *>(draw)->DepthClamp(enabled); }
+#if defined(__SWITCH2__)
+bool Deko3DOpenGuestScreen(DrawContext *draw, void *window) { return static_cast<Context *>(draw)->OpenGuestScreen(window); }
+void Deko3DCloseGuestScreen(DrawContext *draw) { static_cast<Context *>(draw)->CloseGuestScreen(); }
+#endif
 
 SamplerState *Deko3DCreateSampler(DrawContext *draw, const SamplerStateDesc &desc, float minLod, float maxLod, float bias) {
 	return static_cast<Context *>(draw)->SamplerWithLod(desc, minLod, maxLod, bias);

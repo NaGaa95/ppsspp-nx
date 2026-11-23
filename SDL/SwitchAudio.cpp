@@ -16,6 +16,9 @@
 #include "Common/System/NativeApp.h"
 #include "Common/Thread/ThreadUtil.h"
 #include "Common/switch_audren.h"
+#if defined(__SWITCH2__)
+#include "Common/nx2_gameshare.h"
+#endif
 
 namespace SwitchAudio {
 namespace {
@@ -31,6 +34,10 @@ std::atomic<bool> g_running{false};
 
 void Submit(AudioOutBuffer *buffer) {
 	NativeMix(static_cast<short *>(buffer->buffer), kPeriodFrames, kSampleRate, nullptr);
+#if defined(__SWITCH2__)
+	// GameShare's guest with a screen of its own hears the game too
+	nx2GameShareWriteGuestAudio(static_cast<const int16_t *>(buffer->buffer), kPeriodFrames);
+#endif
 	armDCacheFlush(buffer->buffer, kDataBytes);
 	const Result rc = audoutAppendAudioOutBuffer(buffer);
 	if (R_FAILED(rc)) {
@@ -141,6 +148,10 @@ void Run() {
 			continue;
 		}
 		NativeMix(samples, SwitchAudio::kPeriodFrames, SwitchAudio::kSampleRate, nullptr);
+#if defined(__SWITCH2__)
+		// GameShare's guest with a screen of its own hears the game too
+		nx2GameShareWriteGuestAudio(samples, SwitchAudio::kPeriodFrames);
+#endif
 		switchAudrenSubmit(g_audren, samples);
 	}
 }

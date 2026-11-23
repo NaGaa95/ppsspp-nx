@@ -48,6 +48,10 @@ public:
 	// virtual key codes, including analog mappings.
 	void PSPKey(int deviceId, int pspKeyCode, KeyInputFlags flags);
 
+	// Input from this device no longer drives the PSP's buttons and sticks (its other mappings, such
+	// as pause, still work): another player has the controls. -2: none.
+	void SetBlockedGameDevice(int deviceId) { blockedGameDevice_ = deviceId; }
+
 	// Toggle swapping DPAD and Analog. Useful on some input devices with few buttons.
 	void ToggleSwapAxes();
 
@@ -118,6 +122,8 @@ private:
 	std::atomic<bool> pauseTrigger_{};
 
 	bool swapAxes_ = false;
+	std::atomic<int> blockedGameDevice_{-2};
+	bool BlocksGameInput(const InputMapping &mapping) const;
 
 	int iInternalScreenRotationCached_ = 0;
 

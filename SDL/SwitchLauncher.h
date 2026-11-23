@@ -20,6 +20,8 @@ struct Result {
 	std::string path;
 	std::string mountIso;
 	std::optional<bool> umdAutoboot;
+	// Minus on the game (Switch 2): it starts with a GameShare session
+	bool gameshare = false;
 };
 
 // Runs before the emulator owns a graphics context. All SDL textures are released

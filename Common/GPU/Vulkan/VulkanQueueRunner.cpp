@@ -407,6 +407,11 @@ void VulkanQueueRunner::RunSteps(std::vector<VKRStep *> &steps, int curFrame, Fr
 			}
 			if (perform) {
 				PerformRenderPass(step, cmd, curFrame, frameData.profile);
+#if defined(__SWITCH2__)
+				if (!step.render.framebuffer && !step.render.swapchain) {
+					PerformMirrorCopy(cmd, frameData);
+				}
+#endif
 			} else if (!step.render.swapchain) {
 				frameData.skipSwap = true;
 			}
@@ -1996,6 +2001,43 @@ void VulkanQueueRunner::PerformReadback(const VKRStep &step, VkCommandBuffer cmd
 		copyLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 	}
 }
+
+#if defined(__SWITCH2__)
+// The frame's backbuffer, finished, scaled into the guest screen's image; the frame's submission waits
+// for that image and the extra swapchains' present shows it.
+void VulkanQueueRunner::PerformMirrorCopy(VkCommandBuffer cmd, FrameData &frameData) {
+	VKRSwapchain *mirror = mirrorSwapchain_.load(std::memory_order_acquire);
+	if (!mirror || backbufferImage_ == VK_NULL_HANDLE || !frameData.AcquireExtraSwapchain(vulkan_, mirror)) {
+		return;
+	}
+	const VkImage target = mirror->images[mirror->curImage].image;
+	recordBarrier_.TransitionImage(backbufferImage_, 0, 1, 1, VK_IMAGE_ASPECT_COLOR_BIT,
+		vulkan_->GetPresentLayout(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+	recordBarrier_.TransitionImage(target, 0, 1, 1, VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		0, VK_ACCESS_TRANSFER_WRITE_BIT,
+		VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+	recordBarrier_.Flush(cmd);
+	VkImageBlit blit{};
+	blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+	blit.srcOffsets[1] = {vulkan_->GetBackbufferWidth(), vulkan_->GetBackbufferHeight(), 1};
+	blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+	blit.dstOffsets[1] = {(int32_t)mirror->extent.width, (int32_t)mirror->extent.height, 1};
+	vkCmdBlitImage(cmd, backbufferImage_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+		VK_FILTER_LINEAR);
+	recordBarrier_.TransitionImage(backbufferImage_, 0, 1, 1, VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vulkan_->GetPresentLayout(),
+		VK_ACCESS_TRANSFER_READ_BIT, 0,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+	recordBarrier_.TransitionImage(target, 0, 1, 1, VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+		VK_ACCESS_TRANSFER_WRITE_BIT, 0,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+	recordBarrier_.Flush(cmd);
+}
+#endif
 
 void VulkanQueueRunner::PerformReadbackImage(const VKRStep &step, VkCommandBuffer cmd) {
 	// TODO: Clean this up - just reusing `SetupTransitionToTransferSrc`.

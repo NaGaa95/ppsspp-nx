@@ -772,6 +772,42 @@ bool ReplaceSingleKeyMapping(int btn, int index, const MultiInputMapping &key) {
 	return true;
 }
 
+void CopyDeviceMappings(InputDeviceID fromDevice, InputDeviceID toDevice) {
+	std::lock_guard<std::recursive_mutex> guard(g_controllerMapLock);
+	for (auto &[pspKey, multiMappings] : g_controllerMap) {
+		const size_t count = multiMappings.size();
+		for (size_t i = 0; i < count; i++) {
+			MultiInputMapping copy = multiMappings[i];
+			bool fromDeviceOnly = !copy.mappings.empty();
+			for (auto &mapping : copy.mappings) {
+				fromDeviceOnly = fromDeviceOnly && mapping.deviceId == fromDevice;
+				mapping.deviceId = toDevice;
+			}
+			if (fromDeviceOnly && std::find(multiMappings.begin(), multiMappings.end(), copy) == multiMappings.end()) {
+				multiMappings.push_back(copy);
+			}
+		}
+	}
+	g_controllerMapGeneration++;
+}
+
+void RemoveDeviceMappings(InputDeviceID deviceId) {
+	std::lock_guard<std::recursive_mutex> guard(g_controllerMapLock);
+	for (auto iter = g_controllerMap.begin(); iter != g_controllerMap.end();) {
+		auto &multiMappings = iter->second;
+		multiMappings.erase(std::remove_if(multiMappings.begin(), multiMappings.end(), [deviceId](const MultiInputMapping &multi) {
+			for (const auto &mapping : multi.mappings) {
+				if (mapping.deviceId == deviceId) {
+					return true;
+				}
+			}
+			return false;
+		}), multiMappings.end());
+		iter = multiMappings.empty() ? g_controllerMap.erase(iter) : std::next(iter);
+	}
+	g_controllerMapGeneration++;
+}
+
 void DeleteNthMapping(int key, int number) {
 	std::lock_guard<std::recursive_mutex> guard(g_controllerMapLock);
 	auto iter = g_controllerMap.find(key);
