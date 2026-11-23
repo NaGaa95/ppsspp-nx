@@ -1135,7 +1135,7 @@ VkResult VulkanContext::CreateSurface(WindowSystem winsys, void *data1, void *da
 	case WINDOWSYSTEM_SWITCH:
 	{
 		VkViSurfaceCreateInfoNN vi{ VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN };
-		vi.window = winsysData1_ ? winsysData1_ : winsysData2_;
+		vi.window = data1 ? data1 : data2;
 		if (!vi.window) {
 			retval = VK_ERROR_INITIALIZATION_FAILED;
 			break;
@@ -1144,7 +1144,7 @@ VkResult VulkanContext::CreateSurface(WindowSystem winsys, void *data1, void *da
 			retval = VK_ERROR_EXTENSION_NOT_PRESENT;
 			break;
 		}
-		retval = vkCreateViSurfaceNN(instance_, &vi, nullptr, &surface_);
+		retval = vkCreateViSurfaceNN(instance_, &vi, nullptr, surface);
 		break;
 	}
 #endif
