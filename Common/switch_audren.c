@@ -28,7 +28,7 @@ struct SwitchAudren
 
 static const AudioRendererConfig s_config = {
 	.output_rate = AudioRendererOutputRate_48kHz,
-	.num_voices = 1,
+	.num_voices = 2, // (a voice takes one of these per channel: the stereo voice needs two)
 	.num_effects = 0,
 	.num_sinks = 1,
 	.num_mix_objs = 1,
