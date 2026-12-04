@@ -1,6 +1,7 @@
 set(ARMIPS_REGEXP OFF CACHE BOOL "" FORCE)
 set(ARMIPS_LIBRARY_ONLY ON CACHE BOOL "" FORCE)
 if(WIN32 OR USE_LIBNX)
+	# ghc::filesystem doesn't know the Switch.
 	set(ARMIPS_USE_STD_FILESYSTEM ON CACHE BOOL "" FORCE)
 endif()
 

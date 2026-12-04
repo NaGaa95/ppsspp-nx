@@ -286,10 +286,14 @@ void EmuScreen::ProcessGameBoot(const Path &filename) {
 
 		if (PSP_CoreParameter().startBreak) {
 			coreState = CORE_STEPPING_CPU;
+			// Gives the debugger's cpu.stepping a reason, and makes it one even after a reset.
+			Core_ReportBreakWithoutRunning(BreakReason::BreakOnBoot, currentMIPS ? currentMIPS->pc : 0);
 			System_Notify(SystemNotification::DEBUG_MODE_CHANGE);
 		} else {
 			coreState = CORE_RUNNING_CPU;
 		}
+		// A reset boots with the same parameters, and a game.reset with break=true only means that one.
+		PSP_CoreParameter().startBreak = !g_Config.bAutoRun;
 
 		Achievements::Initialize();
 
@@ -564,7 +568,9 @@ void EmuScreen::dialogFinished(const Screen *dialog, DialogResult result) {
 	// TODO: improve the way with which we got commands from PauseMenu.
 	// DR_CANCEL/DR_BACK means clicked on "continue", DR_OK means clicked on "back to menu",
 	// DR_YES means a message sent to PauseMenu by System_PostUIMessage.
-	if ((result == DR_OK || quit_) && !bootPending_) {
+	// Other popups shown over the game finish with DR_OK too, which says nothing about leaving.
+	const bool pauseExit = tag == "GamePause" && result == DR_OK;
+	if ((pauseExit || quit_) && !bootPending_) {
 		leaveGame();
 		quit_ = false;
 	} else {
@@ -713,7 +719,8 @@ void EmuScreen::sendMessage(UIMessage message, const char *value) {
 		}
 	} else if (message == UIMessage::SHOW_CHAT_SCREEN) {
 		if (g_Config.bEnableNetworkChat && !g_Config.bShowImDebugger) {
-			if (!chatButton_)
+			// The chat menu is there whenever chat is enabled, also with the button set to None.
+			if (!chatMenu_)
 				RecreateViews();
 
 			if (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) == DEVICE_TYPE_DESKTOP) {
@@ -728,19 +735,16 @@ void EmuScreen::sendMessage(UIMessage message, const char *value) {
 				OpenChat(false);
 			}
 		} else if (!g_Config.bEnableNetworkChat) {
-			if (chatButton_) {
+			if (chatMenu_) {
 				RecreateViews();
 			}
 		}
 	} else if (message == UIMessage::APP_RESUMED && screenManager()->topScreen() == this) {
 		if (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) == DEVICE_TYPE_TV) {
-			if (!KeyMap::IsKeyMapped(DEVICE_ID_PAD_0, VIRTKEY_PAUSE) || !KeyMap::IsKeyMapped(DEVICE_ID_PAD_1, VIRTKEY_PAUSE)) {
-				// If it's a TV (so no built-in back button), and there's no back button mapped to a pad,
-				// use this as the fallback way to get into the menu.
-				// Don't do it on the first resume though, in case we launch directly into emuscreen, like from a frontend - see #18926
-				if (!equals(value, "first")) {
-					screenManager()->push(new GamePauseScreen(gamePath_, bootPending_));
-				}
+			// A TV has no built-in back button, so this is the fallback way to get into the menu.
+			// Don't do it on the first resume though, in case we launch directly into emuscreen, like from a frontend - see #18926
+			if (!equals(value, "first")) {
+				screenManager()->push(new GamePauseScreen(gamePath_, bootPending_));
 			}
 		}
 	} else if (message == UIMessage::REQUEST_PLAY_SOUND) {
@@ -863,6 +867,8 @@ void EmuScreen::ProcessVKey(VirtKey virtKey, bool down) {
 			if (g_Config.bEnableNetworkChat && !g_Config.bShowImDebugger) {
 				UI::EventParams e{};
 				g_controlMapper.ForceReleaseVKey(VIRTKEY_OPENCHAT);
+				// The key press that opens the chat also arrives as a character, right after.
+				ignoreCharsUntil_ = time_now_d() + 0.2;
 				OpenChat(true);
 			}
 		}
@@ -1230,6 +1236,10 @@ bool EmuScreen::key(const KeyInput &key) {
 		}
 		return true;
 	}
+	// Don't type the chat hotkey into the chat it just opened.
+	if ((key.flags & KeyInputFlags::CHAR) && time_now_d() < ignoreCharsUntil_) {
+		return true;
+	}
 	bool retval = UIScreen::key(key);
 
 	if (!retval && (key.flags & KeyInputFlags::DOWN) != 0 && UI::IsEscapeKey(key)) {
@@ -1325,7 +1335,9 @@ void EmuScreen::CreateViews() {
 
 	root_ = CreatePadLayout(touch, bounds.w, bounds.h, &pauseTrigger_, &g_controlMapper);
 	if (g_Config.bShowDeveloperMenu) {
-		root_->Add(new Button(dev->T("DevMenu"), new AnchorLayoutParams(12, 12, NONE, NONE)))->OnClick.Handle(this, &EmuScreen::OnDevTools);
+		Button *devMenuButton = root_->Add(new Button(dev->T("DevMenu"), new AnchorLayoutParams(12, 12, NONE, NONE)));
+		devMenuButton->OnClick.Handle(this, &EmuScreen::OnDevTools);
+		devMenuButton->SetRoundCorners();
 	}
 
 	LinearLayout *buttons = new LinearLayout(Orientation::ORIENT_HORIZONTAL, new AnchorLayoutParams(bounds.centerX(), NONE, NONE, 60, Centering::Both));
@@ -1476,6 +1488,13 @@ void EmuScreen::OnDevTools(UI::EventParams &params) {
 }
 
 void EmuScreen::OpenChat(bool focus) {
+	if (!chatMenu_ && g_Config.bEnableNetworkChat) {
+		// Opened in update(), once the views have been recreated with one.
+		RecreateViews();
+		openChatAfterCreate_ = true;
+		openChatFocus_ = focus;
+		return;
+	}
 	if (chatButton_ != nullptr && chatButton_->GetVisibility() == UI::V_VISIBLE) {
 		chatButton_->SetVisibility(UI::V_GONE);
 	}
@@ -1530,6 +1549,9 @@ void EmuScreen::update() {
 
 	// The HOME button's quit screen.
 	const bool gameRunning = PSP_IsInited() && !bootPending_ && coreState == CORE_RUNNING_CPU && !PSP_HasBootRequest();
+	if (gameRunning) {
+		g_Config.TimeTracker().Update();
+	}
 	if (imposeHome_->Update(gameRunning, IsOnTop()) == ImposeHomeScreen::Action::LEAVE_GAME) {
 		leaveGame();
 	}
@@ -1538,6 +1560,12 @@ void EmuScreen::update() {
 
 	// This is where views are recreated.
 	UIScreen::update();
+
+	// Chat was asked for before its menu existed (chat enabled with the game already running).
+	if (openChatAfterCreate_ && chatMenu_) {
+		openChatAfterCreate_ = false;
+		OpenChat(openChatFocus_);
+	}
 
 	if (releaseMapperInput_) {
 		// Otherwise a stick let go inside the chat would stay pushed for the game.

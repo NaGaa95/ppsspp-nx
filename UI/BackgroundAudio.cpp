@@ -467,7 +467,7 @@ bool BackgroundAudio::Play() {
 	std::lock_guard<std::mutex> lock(mutex_);
 
 	// Immediately stop the sound if it is turned off while playing.
-	if (g_Config.iUIVolume <= 0) {
+	if (g_Config.iGamePreviewVolume <= 0) {
 		Clear(true);
 		System_AudioClear();
 		return true;
@@ -540,7 +540,7 @@ void BackgroundAudio::Update() {
 }
 
 double BackgroundAudio::PreviewVideoTime(const Path &game, bool pmfHasAudio, double ownTime) {
-	if (!pmfHasAudio || g_Config.iUIVolume <= 0) {
+	if (!pmfHasAudio || g_Config.iGamePreviewVolume <= 0) {
 		return ownTime;
 	}
 	std::lock_guard<std::mutex> lock(mutex_);

@@ -151,6 +151,7 @@ tests_good = [
   "audio/atrac/setdata",
   "audio/atrac/sas",
   "audio/atrac/c0mono",
+  "audio/atrac/sasstream",
   "audio/atrac/headerfields",
   "audio/audiocodec/basic",
   "audio/audiocodec/at3param",
@@ -349,12 +350,14 @@ tests_good = [
   "intr/vblank/vblank",
   "intr/delays/delays",
   "io/cwd/cwd",
+  "io/file/file",
   "io/file/rename",
   "io/fatmsdevctl/fatmsdevctl",
   "io/directory/directory",
   "io/stat/stat",
   "io/stat/readonly",
   "io/open/badparent",
+  "io/async/async",
   "jpeg/create",
   "jpeg/delete",
   "jpeg/finish",
@@ -617,12 +620,16 @@ tests_good = [
   "video/psmfplayer/stop",
   # Two-console tests: run on two instances, through the built-in relay and in P2P (see run_pair_tests).
   "net/adhoc/pair/basic",
+  "net/adhoc/pair/joindata",
   "net/adhoc/pair/joinrace",
+  "net/adhoc/pair/leftdata",
+  "net/adhoc/pair/leftptp",
   "net/adhoc/pair/listsizes",
   "net/adhoc/pair/matching",
   "net/adhoc/pair/matching2",
   "net/adhoc/pair/matching3",
   "net/adhoc/pair/matchingorder",
+  "net/adhoc/pair/pdpleave",
   "net/adhoc/pair/ptpmsg",
   "net/adhoc/pair/ptppoll",
   "net/adhoc/pair/scaninfo",
@@ -752,7 +759,6 @@ tests_next = [
   "me/audiofifo",  # needs the Media Engine on, and Sony's ME firmware installed
   "me/vram",  # needs the Media Engine on, and Sony's ME firmware installed
   "sysmem/kernel/heapgrow",
-  "io/file/file",
   "io/io/io",
   "io/iodrv/iodrv",
   "io/shortname/shortname",
@@ -789,7 +795,9 @@ tests_next = [
   "net/adhoc/pair/discover",  # Same, and the host sees a joiner before the joiner sees it (the host leaves first)
   "net/adhoc/pair/flow",  # PDP matches; the PTP send and receive windows aren't emulated
   "net/adhoc/pair/gamemode",
+  "net/adhoc/pair/joinptp",  # A PTP connection comes up before the peer is in the peer list; on a PSP only after
   "net/adhoc/pair/lifecycle",
+  "net/adhoc/pair/ptpsendlen",  # A send that doesn't fit takes nothing rather than what fits, and as in flow, a sender's buffer doesn't stay full while the receiver doesn't read
   "sysmem/partition",
   # These two mbx tests only appeared to work because they papered over bugs 
 

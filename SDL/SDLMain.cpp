@@ -27,6 +27,7 @@ SDLJoystick *joystick = NULL;
 #endif
 
 #if !PPSSPP_PLATFORM(SWITCH)
+// It runs an external program (zenity, kdialog...), and the Switch has none.
 #include "ext/portable-file-dialogs/portable-file-dialogs.h"
 #endif
 

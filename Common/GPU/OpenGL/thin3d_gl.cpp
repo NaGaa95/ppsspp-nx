@@ -574,7 +574,7 @@ OpenGLContext::OpenGLContext(bool canChangeSwapInterval) : renderManager_(frameT
 	caps_.dualSourceBlend = gl_extensions.ARB_blend_func_extended || gl_extensions.EXT_blend_func_extended;
 	caps_.anisoSupported = gl_extensions.EXT_texture_filter_anisotropic;
 	caps_.framebufferCopySupported = gl_extensions.OES_copy_image || gl_extensions.NV_copy_image || gl_extensions.EXT_copy_image || gl_extensions.ARB_copy_image;
-	caps_.framebufferBlitSupported = gl_extensions.NV_framebuffer_blit || gl_extensions.ARB_framebuffer_object || gl_extensions.GLES3;
+	caps_.framebufferBlitSupported = gl_extensions.blitFramebuffer || gl_extensions.NV_framebuffer_blit;
 	caps_.framebufferDepthBlitSupported = caps_.framebufferBlitSupported;
 	caps_.framebufferStencilBlitSupported = caps_.framebufferBlitSupported;
 	caps_.depthClampSupported = gl_extensions.ARB_depth_clamp || gl_extensions.EXT_depth_clamp;
@@ -666,6 +666,15 @@ OpenGLContext::OpenGLContext(bool canChangeSwapInterval) : renderManager_(frameT
 		if (gl_extensions.modelNumber < 600 && System_GetPropertyInt(SYSPROP_SYSTEMVERSION) >= 26)
 			bugs_.Infest(Bugs::ADRENO_RESOURCE_DEADLOCK);
 #endif
+		// Depth copied by drawing it from a depth texture comes out slightly off, even with highp everywhere, so a
+		// later EQUAL test against it fails. Colin McRae Rally lost the shading it multiplies onto its ground. Seen
+		// on Adreno 630 and 506. A depth blit is exact.
+		bugs_.Infest(Bugs::RASTER_DEPTH_COPY_INEXACT);
+	}
+
+	if (caps_.vendor == GPUVendor::VENDOR_ARM) {
+		// The same on Mali-G57: Silent Hill: Origins lost its flashlight shadows.
+		bugs_.Infest(Bugs::RASTER_DEPTH_COPY_INEXACT);
 	}
 
 #if PPSSPP_PLATFORM(IOS)

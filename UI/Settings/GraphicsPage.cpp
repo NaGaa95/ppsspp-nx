@@ -163,7 +163,7 @@ void BuildGraphicsSettings(SettingsPage *page) {
 	page->Header("Rendering");
 
 #if !PPSSPP_PLATFORM(UWP)
-	page->Setting(&g_Config.iGPUBackend).Visible(HasBackendChoice()).Setup([host](View *view) {
+	page->Setting(&g_Config.iGPUBackend).EnabledFunc([] {return HasBackendChoice(); }).Setup([host](View *view) {
 		PopupMultiChoice *renderingBackendChoice = static_cast<PopupMultiChoice *>(view);
 #if PPSSPP_PLATFORM(SWITCH)
 		renderingBackendChoice->SetFirstChoice((int)GPUBackend::DEKO3D);

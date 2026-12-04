@@ -85,7 +85,7 @@ public:
 		}
 		SetSpacing(18);
 		if (!path.empty()) {
-			Add(new GameImageView(path, GameInfoFlags::ICON, .5f, new LinearLayoutParams(100, 56, 0.0f, Gravity::G_VCENTER)));
+			Add(new GameImageView(path, GameInfoFlags::ICON, new LinearLayoutParams(100, 56, 0.0f, Gravity::G_VCENTER)));
 		}
 		auto *labels = Add(new LinearLayout(ORIENT_VERTICAL, new LinearLayoutParams(1.0f)));
 		labels->SetSpacing(4);

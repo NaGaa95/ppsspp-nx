@@ -19,6 +19,7 @@
 #include <array>
 #include <malloc.h> // memalign
 #include <errno.h>
+#include <string.h>
 #include <switch.h>
 
 #include "Common/Log.h"
@@ -77,7 +78,51 @@ u8 *MemArena::Find4GBBase() {
 	return flatBase;
 }
 
-#else  // !__SWITCH2__
+#elif defined(NO_MMAP)
+
+// The Switch 2: homebrew isn't sure to have its process handle, which mapping views of the same
+// memory needs. One block and masked addresses do without (MemArenaPosix.cpp has the same).
+
+static const size_t ARENA_SIZE = 0x10000000;
+static void *arena = nullptr;
+
+size_t MemArena::roundup(size_t x) {
+	return x;
+}
+
+bool MemArena::NeedsProbing() {
+	return false;
+}
+
+bool MemArena::GrabMemSpace(size_t size) {
+	return true;
+}
+
+void MemArena::ReleaseSpace() {
+	free(arena);
+	arena = nullptr;
+}
+
+void *MemArena::CreateView(s64 offset, size_t size, void *base) {
+	return base;
+}
+
+void MemArena::ReleaseView(s64 offset, void *view, size_t size) {
+}
+
+u8 *MemArena::Find4GBBase() {
+	if (!arena)
+		arena = memalign(0x1000, ARENA_SIZE);
+	if (!arena) {
+		printf("Failed to allocate the PSP's memory\n");
+		return nullptr;
+	}
+	memset(arena, 0, ARENA_SIZE);
+	return (u8 *)arena;
+}
+
+#else
+
 
 static uintptr_t memoryBase = 0;
 static uintptr_t memoryCodeBase = 0;
@@ -113,6 +158,67 @@ static void *ReserveVirtmem(size_t size, bool code, VirtmemReservation **reserva
 	return *reservation ? address : nullptr;
 }
 
+struct ProcessHandleRequest {
+	Handle server;
+	Handle received;
+};
+
+static void ReceiveProcessHandle(void *arg) {
+	ProcessHandleRequest *req = (ProcessHandleRequest *)arg;
+	void *tls = armGetTls();
+	hipcMakeRequestInline(tls);
+	s32 index = 0;
+	if (R_SUCCEEDED(svcReplyAndReceive(&index, &req->server, 1, INVALID_HANDLE, UINT64_MAX))) {
+		HipcParsedRequest request = hipcParseRequest(tls);
+		if (request.meta.num_copy_handles == 1) {
+			req->received = request.data.copy_handles[0];
+		}
+	}
+	// No reply: closing the session is what lets the sender's svcSendSyncRequest() return.
+	svcCloseHandle(req->server);
+}
+
+// The process-memory calls below want a real handle to our own process, and the kernel refuses
+// the CUR_PROCESS_HANDLE pseudo-handle for them. hbloader passes one in, but something that starts
+// the .nro without it (Ryujinx, for one) doesn't. Then get one the way hbloader does: send the
+// pseudo-handle to ourselves over IPC, and the kernel hands a real one to the receiving side.
+static Handle OwnProcessHandle() {
+	static Handle handle = INVALID_HANDLE;
+	if (handle != INVALID_HANDLE) {
+		return handle;
+	}
+	handle = envGetOwnProcessHandle();
+	if (handle != INVALID_HANDLE) {
+		return handle;
+	}
+
+	Handle server, client;
+	if (R_FAILED(svcCreateSession(&server, &client, 0, 0))) {
+		return INVALID_HANDLE;
+	}
+	ProcessHandleRequest req{ server, INVALID_HANDLE };
+	Thread thread;
+	bool started = false;
+	if (R_SUCCEEDED(threadCreate(&thread, &ReceiveProcessHandle, &req, nullptr, 0x1000, 0x20, -2))) {
+		started = R_SUCCEEDED(threadStart(&thread));
+		if (started) {
+			hipcMakeRequestInline(armGetTls(), .num_copy_handles = 1).copy_handles[0] = CUR_PROCESS_HANDLE;
+			svcSendSyncRequest(client);
+			threadWaitForExit(&thread);
+		}
+		threadClose(&thread);
+	}
+	if (!started) {
+		svcCloseHandle(server);
+	}
+	svcCloseHandle(client);
+	handle = req.received;
+	if (handle == INVALID_HANDLE) {
+		printf("Couldn't get a handle to our own process\n");
+	}
+	return handle;
+}
+
 size_t MemArena::roundup(size_t x) {
 	return (x + 0xFFF) & ~(size_t)0xFFF;
 }
@@ -138,7 +244,7 @@ void MemArena::ReleaseSpace() {
 		}
 	}
 	if (memoryCodeMapped) {
-		Result rc = svcUnmapProcessCodeMemory(envGetOwnProcessHandle(), (u64)memoryCodeBase, (u64)memorySrcBase, memoryBackingSize);
+		Result rc = svcUnmapProcessCodeMemory(OwnProcessHandle(), (u64)memoryCodeBase, (u64)memorySrcBase, memoryBackingSize);
 		if (R_FAILED(rc)) {
 			// The heap pages remain mapped by the kernel. Reusing them would corrupt guest memory.
 			return;
@@ -185,7 +291,7 @@ void *MemArena::CreateView(s64 offset, size_t size, void *base) {
 	if (!reserved || !slot) {
 		return nullptr;
 	}
-	Result rc = svcMapProcessMemory(base, envGetOwnProcessHandle(), (u64)(memoryCodeBase + offset), size);
+	Result rc = svcMapProcessMemory(base, OwnProcessHandle(), (u64)(memoryCodeBase + offset), size);
 	if (R_FAILED(rc)) {
 		ERROR_LOG(Log::MemMap, "svcMapProcessMemory(%p, %p, 0x%zx) failed: 0x%x", (void *)base, (void *)(memoryCodeBase + offset),
 				  (size_t)size, rc);
@@ -206,7 +312,7 @@ void MemArena::ReleaseView(s64 offset, void *view, size_t size) {
 		if (mapped.size != size) {
 			return;
 		}
-		Result rc = svcUnmapProcessMemory(view, envGetOwnProcessHandle(), (u64)(memoryCodeBase + mapped.offset), size);
+		Result rc = svcUnmapProcessMemory(view, OwnProcessHandle(), (u64)(memoryCodeBase + mapped.offset), size);
 		if (R_FAILED(rc)) {
 			return;
 		}
@@ -269,13 +375,13 @@ u8 *MemArena::Find4GBBase() {
 			ReleaseSpace();
 			return nullptr;
 		}
-		Result rc = svcMapProcessCodeMemory(envGetOwnProcessHandle(), (u64)memoryCodeBase, (u64)memorySrcBase, memoryBackingSize);
+		Result rc = svcMapProcessCodeMemory(OwnProcessHandle(), (u64)memoryCodeBase, (u64)memorySrcBase, memoryBackingSize);
 		if (R_FAILED(rc)) {
 			ReleaseSpace();
 			return nullptr;
 		}
 		memoryCodeMapped = true;
-		rc = svcSetProcessMemoryPermission(envGetOwnProcessHandle(), memoryCodeBase, memoryBackingSize, Perm_Rx);
+		rc = svcSetProcessMemoryPermission(OwnProcessHandle(), memoryCodeBase, memoryBackingSize, Perm_Rx);
 		if (R_FAILED(rc)) {
 			ReleaseSpace();
 			return nullptr;
@@ -285,5 +391,5 @@ u8 *MemArena::Find4GBBase() {
 	return (u8 *)window->base;
 }
 
-#endif // __SWITCH2__
+#endif
 #endif // PPSSPP_PLATFORM(SWITCH)

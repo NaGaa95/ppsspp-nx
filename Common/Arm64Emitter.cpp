@@ -346,7 +346,7 @@ void ARM64XEmitter::FlushIcacheSections(const u8 *const *starts, const u8 *const
 #elif PPSSPP_PLATFORM(WINDOWS)
 	for (int i = 0; i < count; i++)
 		FlushInstructionCache(GetCurrentProcess(), starts[i], ends[i] - starts[i]);
-#elif PPSSPP_PLATFORM(SWITCH) && defined(__SWITCH2__)
+#elif PPSSPP_PLATFORM(SWITCH) && defined(__SWITCH2__) && !defined(__LIBRETRO__)
 	// kaiHEN: the writable alias is a staging copy. Publishing copies it to the RX view through RO and invalidates
 	// this thread's instruction cache for the ranges (one request for all of them).
 	intptr_t aliasOffset = (intptr_t)m_writable - (intptr_t)m_code;
@@ -357,7 +357,7 @@ void ARM64XEmitter::FlushIcacheSections(const u8 *const *starts, const u8 *const
 			nx2JitPublish((const void *)((intptr_t)starts[i] + aliasOffset), size);
 	}
 	nx2JitBatchEnd();
-#elif PPSSPP_PLATFORM(SWITCH)
+#elif PPSSPP_PLATFORM(SWITCH) && !defined(__SWITCH2__)
 	intptr_t aliasOffset = (intptr_t)m_writable - (intptr_t)m_code;
 	for (int i = 0; i < count; i++) {
 		size_t size = ends[i] - starts[i];
@@ -388,6 +388,11 @@ void ARM64XEmitter::FlushIcacheSections(const u8 *const *starts, const u8 *const
 		isize = std::min<size_t>(64, 4 << ((ctr_el0 >> 0) & 0xf));
 		dsize = std::min<size_t>(64, 4 << ((ctr_el0 >> 16) & 0xf));
 	}
+
+#ifdef __SWITCH2__
+	for (int i = 0; i < count; i++)
+		Switch2JitPublish(starts[i], ends[i]);
+#endif
 
 	for (int i = 0; i < count; i++) {
 		u64 addr = (u64)starts[i] & ~(u64)(dsize - 1);

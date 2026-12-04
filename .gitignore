@@ -167,3 +167,5 @@ cmake-build-*/
 /dist/PPSSPP-Original.nro
 /dist/PPSSPP-SDL-build.txt
 /dist/PPSSPP-Original-build.txt
+
+__pycache__

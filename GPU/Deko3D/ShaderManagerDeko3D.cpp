@@ -83,7 +83,7 @@ void ShaderManagerDeko3D::ClearShaders() {
 }
 
 uint64_t ShaderManagerDeko3D::UpdateUniforms(bool useBufferedRendering, bool pixelMapped) {
-	DirtyDepalIfPixelMappedChanged(pixelMapped);
+	DirtyDepalForDraw(pixelMapped);
 	uint64_t dirty = gstate_c.GetDirtyUniforms();
 	if (dirty != 0) {
 		if (dirty & DIRTY_BASE_UNIFORMS) {

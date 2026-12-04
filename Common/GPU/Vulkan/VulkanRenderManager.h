@@ -569,6 +569,7 @@ public:
 
 private:
 	void EndCurRenderStep();
+	bool MergeDepthStencilClear(int clearMask, float clearZ, int clearStencil);
 
 	void RenderThreadFunc();
 	void CompileThreadFunc();
@@ -595,7 +596,6 @@ private:
 
 	FrameData frameData_[VulkanContext::MAX_INFLIGHT_FRAMES];
 	int newInflightFrames_ = -1;
-	int inflightFramesAtStart_ = 0;
 
 	int outOfDateFrames_ = 0;
 

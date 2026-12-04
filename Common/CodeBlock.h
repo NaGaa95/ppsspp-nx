@@ -4,7 +4,6 @@
 
 #pragma once
 
-#include <algorithm>
 #include <cstddef>
 
 #include "Common/CommonTypes.h"
@@ -14,9 +13,16 @@
 #if PPSSPP_PLATFORM(SWITCH)
 #include <cstdio>
 #include <switch.h>
-#if defined(__SWITCH2__)
+#if defined(__SWITCH2__) && !defined(__LIBRETRO__)
 // kaiHEN: the writable region is a staging copy; ARM64XEmitter::FlushIcacheSections publishes it.
 #include "Common/nx2_platform.h"
+#elif defined(__SWITCH2__)
+// MemoryUtilHorizon.cpp. What's written becomes what's executed only when it's published, which the
+// emitter does where it flushes the icache.
+Result Switch2JitCreate(Jit *jit, size_t size);
+void Switch2JitClose(Jit *jit);
+void Switch2JitPublish(const u8 *start, const u8 *end);
+bool Switch2JitAvailable();
 #endif
 #endif // PPSSPP_PLATFORM(SWITCH)
 
@@ -80,7 +86,11 @@ public:
 	void AllocCodeSpace(int size) {
 		region_size = size;
 #if PPSSPP_PLATFORM(SWITCH)
+#if defined(__SWITCH2__) && defined(__LIBRETRO__)
+		Result rc = Switch2JitCreate(&jitController, size);
+#else
 		Result rc = jitCreate(&jitController, size);
+#endif
 		if (R_FAILED(rc)) {
 			ERROR_LOG(Log::JIT, "jitCreate(0x%x) failed: 0x%x", size, rc);
 			region_size = 0;
@@ -92,7 +102,7 @@ public:
 
 		region = (u8 *)jitController.rx_addr;
 		writableRegion = (u8 *)jitController.rw_addr;
-#if defined(__SWITCH2__)
+#if defined(__SWITCH2__) && !defined(__LIBRETRO__)
 		nx2JitRegister(&jitController);
 #endif
 #else // PPSSPP_PLATFORM(SWITCH)
@@ -115,7 +125,10 @@ public:
 			ProtectMemoryPages(region, region_size, MEM_PROT_READ | MEM_PROT_WRITE);
 		}
 		const size_t used = T::GetCodePointer() - region;
-		const size_t end = poisonedAll_ ? std::max((size_t)offset, used) : region_size;
+		size_t end = region_size;
+		if (poisonedAll_) {
+			end = used > (size_t)offset ? used : (size_t)offset;
+		}
 		poisonedAll_ = true;
 		// If not WX Exclusive, no need to call ProtectMemoryPages because we never change the protection from RWX.
 		PoisonMemory(offset, (int)end);
@@ -177,10 +190,14 @@ public:
 		ProtectMemoryPages(region, region_size, MEM_PROT_READ | MEM_PROT_WRITE);
 		FreeExecutableMemory(region, region_size);
 #else // !PPSSPP_PLATFORM(SWITCH)
+#if defined(__SWITCH2__) && defined(__LIBRETRO__)
+		Switch2JitClose(&jitController);
+#else
 #if defined(__SWITCH2__)
 		nx2JitUnregister(&jitController);
 #endif
 		jitClose(&jitController);
+#endif
 #endif // PPSSPP_PLATFORM(SWITCH)
 		region = nullptr;
 		writableRegion = nullptr;
