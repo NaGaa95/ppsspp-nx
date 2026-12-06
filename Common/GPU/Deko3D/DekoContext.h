@@ -29,7 +29,6 @@ bool Deko3DDispatchScale(DrawContext *draw, ShaderModule *shader, Deko3DUpload i
 bool Deko3DReadTexture(DrawContext *draw, Texture *texture, int level, void *pixels, int byteStride);
 void Deko3DGenerateMips(DrawContext *draw, Texture *texture, int firstLevel);
 void Deko3DSetRaster(DrawContext *draw, CullMode cull, bool depthClamp);
-void Deko3DSetDepthClamp(DrawContext *draw, bool enabled);
 SamplerState *Deko3DCreateSampler(DrawContext *draw, const SamplerStateDesc &desc, float minLod, float maxLod, float bias);
 #if defined(__SWITCH2__)
 // GameShare's guest screen: a second swapchain on window (an NWindow*) that gets every presented

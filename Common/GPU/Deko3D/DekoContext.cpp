@@ -587,7 +587,6 @@ bool Context::Init(void *window, std::string *error) {
 	caps_.textureDepthSupported = caps_.blendMinMaxSupported = caps_.provokingVertexLast = true;
 	caps_.texture3DSupported = caps_.textureSwizzleSupported = caps_.samplerLodControl = true;
 	caps_.multiSampleLevelsMask = 1;
-	caps_.verySlowShaderCompiler = true;
 	caps_.framebufferDepthCopySupported = true;
 	caps_.presentModesSupported = PresentMode::FIFO | PresentMode::IMMEDIATE;
 	caps_.presentMaxInterval = 1;
@@ -2595,7 +2594,6 @@ void Deko3DSetRaster(DrawContext *draw, CullMode cull, bool clamp) { static_cast
 void Deko3DBindUniform(DrawContext *draw, unsigned binding, const void *data, size_t size) {
 	static_cast<Context *>(draw)->BindUniform(binding, data, size);
 }
-void Deko3DSetDepthClamp(DrawContext *draw, bool enabled) { static_cast<Context *>(draw)->DepthClamp(enabled); }
 #if defined(__SWITCH2__)
 bool Deko3DOpenGuestScreen(DrawContext *draw, void *window) { return static_cast<Context *>(draw)->OpenGuestScreen(window); }
 void Deko3DCloseGuestScreen(DrawContext *draw) { static_cast<Context *>(draw)->CloseGuestScreen(); }
