@@ -847,6 +847,9 @@ public:
 	void UnloadGameConfig();
 
 	bool HasGameConfig(std::string_view gameId);
+	// A setting as a game's own config has it, read from its file without loading it. False if the game has no
+	// config or its config leaves the setting out.
+	bool ReadGameConfigBool(std::string_view gameId, std::string_view section, std::string_view key, bool *value);
 	bool IsGameSpecific() const { return !gameId_.empty(); }
 	// False if the last Load() couldn't read the ini (missing, or the memory stick isn't reachable) and fell back to defaults.
 	bool LoadedFromFile() const { return loadedFromFile_; }

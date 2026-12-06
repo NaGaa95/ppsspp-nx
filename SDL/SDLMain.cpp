@@ -79,6 +79,7 @@ SDLJoystick *joystick = NULL;
 #include "Core/ConfigValues.h"
 #include "Core/HLE/sceUsbMic.h"
 #include "UI/AudioCommon.h"
+#include "UI/GameInfoCache.h"
 #include "SDLGLGraphicsContext.h"
 #include "SDLUtil.h"
 
@@ -200,6 +201,27 @@ static bool g_RestartRequested = false;
 static std::string g_restartParams;
 static std::string g_switchExecutablePath;
 static constexpr const char *SWITCH_RESTART_HANDOFF = "/switch/ppsspp-nx/.restart";
+
+// Frame generation as the game about to boot has it, which its own config can decide.
+static bool SwitchBootGameFrameGeneration() {
+	extern Path boot_filename;
+	bool enabled = g_Config.bSwitchFrameGeneration;
+	if (boot_filename.empty()) {
+		return enabled;
+	}
+	if (!g_gameInfoCache) {
+		g_gameInfoCache = new GameInfoCache();
+	}
+	std::shared_ptr<GameInfo> info = g_gameInfoCache->GetInfo(nullptr, boot_filename, GameInfoFlags::PARAM_SFO);
+	info->WaitUntilReady(GameInfoFlags::PARAM_SFO);
+	std::string id;
+	{
+		std::lock_guard<std::mutex> guard(info->lock);
+		id = info->id;
+	}
+	g_Config.ReadGameConfigBool(id, "Graphics", "SwitchFrameGeneration", &enabled);
+	return enabled;
+}
 
 static bool SwitchIsAppletMode() {
 	uint64_t isApplication = 1;
@@ -2599,9 +2621,13 @@ int main(int argc, char *argv[]) {
 
 #if PPSSPP_PLATFORM(SWITCH)
 	File::CreateFullPath(Path("/switch/ppsspp-nx/lsfg"));
-	SwitchLSFG_Configure(g_Config.iGPUBackend == (int)GPUBackend::VULKAN || g_Config.iGPUBackend == (int)GPUBackend::DEKO3D,
-						 g_Config.fSwitchFrameGenerationFlowScale, g_Config.bSwitchFrameGenerationPerformance,
-						 g_Config.iGPUBackend == (int)GPUBackend::DEKO3D);
+	const bool deko3d = g_Config.iGPUBackend == (int)GPUBackend::DEKO3D;
+	// Vulkan decides when it creates its device, and pays all session (NVK without constant buffers, two more
+	// swapchain images, FIFO): only for a game that has frame generation on.
+	const bool vulkanFrameGeneration = g_Config.iGPUBackend == (int)GPUBackend::VULKAN &&
+		File::Exists(Path("/switch/ppsspp-nx/lsfg/Lossless.dll")) && SwitchBootGameFrameGeneration();
+	SwitchLSFG_Configure(deko3d || vulkanFrameGeneration, g_Config.fSwitchFrameGenerationFlowScale,
+						 g_Config.bSwitchFrameGenerationPerformance, deko3d);
 	SwitchLibrary::Initialize();
 	if (!forwarderLaunchError.empty())
 		g_OSD.Show(OSDType::MESSAGE_ERROR, "Could not launch game", forwarderLaunchError, 8.0f);

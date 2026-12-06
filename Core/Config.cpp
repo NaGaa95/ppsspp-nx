@@ -2499,6 +2499,20 @@ bool Config::HasGameConfig(std::string_view gameId) {
 	return exists;
 }
 
+bool Config::ReadGameConfigBool(std::string_view gameId, std::string_view section, std::string_view key, bool *value) {
+	if (gameId.empty()) {
+		return false;
+	}
+	bool exists = false;
+	const Path path = GetGameConfigFilePath(searchPath_, gameId, &exists);
+	IniFile iniFile;
+	if (!exists || !iniFile.Load(path)) {
+		return false;
+	}
+	const Section *settings = iniFile.GetSection(section);
+	return settings && settings->Get(key, value);
+}
+
 bool Config::CreateGameConfig(std::string_view gameId) {
 	if (gameId.empty()) {
 		return false;
