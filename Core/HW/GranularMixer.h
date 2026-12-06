@@ -35,6 +35,9 @@ struct GranularStats {
 	int underruns;
 	float smoothedReadSize;
 	float frameTimeEstimate;
+	// The level the playback rate steers the queue to, and the rate itself (1 is the input rate).
+	float heldGranules;
+	float rate;
 };
 
 class GranularMixer final {
@@ -61,6 +64,9 @@ public:
 private:
 	static constexpr std::size_t MAX_GRANULE_QUEUE_SIZE = 128;
 	static constexpr std::size_t GRANULE_QUEUE_MASK = MAX_GRANULE_QUEUE_SIZE - 1;
+	// The frame limiter lets emulation fall 5.5 frames behind and then makes them up (maxFallBehindFrames in
+	// sceDisplay.cpp), on top of whatever the queue holds. Only past that is the queue cut.
+	static constexpr u32 CATCH_UP_GRANULES = 32;
 
 	struct StereoPair final {
 		float l = 0.f;
@@ -101,6 +107,9 @@ private:
 
 	std::atomic<u32> m_granule_queue_size{ 20 };
 	float smoothedQueueSize_ = 0.0f;
+	// The queue level over the last second or so, which sets the playback rate. Negative until the first mix.
+	float levelForRate_ = -1.0f;
+	float rate_ = 1.0f;
 	Granule m_queue[MAX_GRANULE_QUEUE_SIZE];
 
 	// These are permitted to grow indefinitely and masked on use.
