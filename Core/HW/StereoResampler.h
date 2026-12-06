@@ -40,6 +40,12 @@ private:
 };
 #endif
 
+#if PPSSPP_PLATFORM(SWITCH)
+// The audio the mixers keep queued against late frames (the "Audio buffer" setting), in 44.1 kHz samples.
+// 0 leaves the size to the mixer.
+int SwitchAudioCushionSamples();
+#endif
+
 struct AudioDebugStats;
 
 class StereoResampler {

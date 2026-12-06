@@ -128,7 +128,11 @@ void GranularMixer::Mix(s16 *samples, u32 num_samples, int outSampleRate, float 
 	const int behindSamples = pacing ? std::min((int)(__DisplayGetLagSyncBehindPeak() * inSampleRate), burstSamples) : 0;
 	const int readSamples = (int)(smoothedReadSize_ * inSampleRate / out_sample_rate);
 	const int afterCutSamples = pacing ? 0 : 2 * (frameSamples + readSamples) + GRANULE_SIZE;
-	const u32 buffer_size_samples = std::max({ targetSamples, frameSamples + targetSamples / 2, readSamples * 2 + behindSamples, afterCutSamples }) + GRANULE_SIZE;
+	u32 buffer_size_samples = std::max({ targetSamples, frameSamples + targetSamples / 2, readSamples * 2 + behindSamples, afterCutSamples }) + GRANULE_SIZE;
+#if PPSSPP_PLATFORM(SWITCH)
+	// An overrun leaves half the cap, and that half is what a late frame lives on.
+	buffer_size_samples = std::max<u32>(buffer_size_samples, 2 * SwitchAudioCushionSamples() + GRANULE_SIZE);
+#endif
 	queuedSamplesTarget_ = buffer_size_samples;
 
 	// Limit the possible queue sizes to any number between 4 and 64.

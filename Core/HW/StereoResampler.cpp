@@ -60,6 +60,12 @@ static const int EXCESS_DROP_FADE = 128;  // 2.9 ms
 #include "Core/System.h"
 
 #if PPSSPP_PLATFORM(SWITCH)
+int SwitchAudioCushionSamples() {
+	// Medium is 65 ms. Large is 100 ms, what 1.0.0's granular mixer kept with the SDL driver's 2048-frame reads.
+	static constexpr int cushions[] = {0, 2866, 4410};
+	return cushions[std::clamp(g_Config.iSwitchAudioBuffer, 0, 2)];
+}
+
 void SwitchAudioGapFade::Process(int16_t *samples, unsigned validFrames, unsigned frames, int sampleRate) {
 	if (!frames) {
 		return;
@@ -133,6 +139,9 @@ int StereoResampler::TargetBufferSize() {
 	if (systemBufsize > 0 && target < systemBufsize + TARGET_BUFSIZE_MARGIN) {
 		target = std::min(4096, systemBufsize + TARGET_BUFSIZE_MARGIN);
 	}
+#if PPSSPP_PLATFORM(SWITCH)
+	target = std::max(target, SwitchAudioCushionSamples());
+#endif
 	// While lag sync paces, audio arrives every millisecond or two rather than a frame's worth at
 	// a time, so the buffer only has to cover the output's period, a little jitter, and how far
 	// emulation has recently fallen behind (a slow display list, say).

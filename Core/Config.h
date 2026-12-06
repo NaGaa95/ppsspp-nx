@@ -467,6 +467,8 @@ public:
 	int iSDLAudioBufferSize;
 	// Switch: 0 the audio renderer (audren), 1 audout
 	int iSwitchAudioBackend = 0;
+	// Switch: how much audio the mixers keep queued against late frames, 0 small, 1 medium, 2 large
+	int iSwitchAudioBuffer = 1;
 	int iAudioBufferSize;
 	bool bFillAudioGaps;
 	int iAudioPlaybackMode;
