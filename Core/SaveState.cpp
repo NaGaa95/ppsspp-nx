@@ -333,6 +333,8 @@ int g_screenshotFailures;
 	}
 
 	static void WorkerLoop() {
+		// (the Switch does not time-slice it against the emulation thread it would otherwise share a core with)
+		SetCurrentThreadAffinity(ThreadAffinityRole::IO);
 		SetCurrentThreadName("SaveStateWorker");
 		// Savestates can be in Android's scoped storage, which goes through JNI.
 		AndroidJNIThreadContext jniContext;
