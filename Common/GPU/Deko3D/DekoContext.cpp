@@ -445,6 +445,7 @@ private:
 	Upload Allocate(uint32_t size, uint32_t alignment = 256);
 	Upload Push(const void *data, uint32_t size, uint32_t alignment = 256);
 	void Submit(bool wait);
+	void Kick();
 	void CollectRetired();
 	void ResetRenderBindings();
 	void UpdateFrameGeneration();
@@ -866,6 +867,16 @@ void Context::Submit(bool wait) {
 	}
 }
 
+// Hands what the frame has recorded so far to the GPU, which starts on a submitted list only once the queue is
+// flushed. Recording goes on in the same frame.
+void Context::Kick() {
+	if (!active_ || ReportQueueFault("submit")) {
+		return;
+	}
+	Submit(false);
+	device_->queue.flush();
+}
+
 void Context::CollectRetired() {
 	// Call only after the entire queue is idle, with no new draws recorded.
 	for (Frame &frame : frames_) {
@@ -1152,7 +1163,10 @@ void Context::PresentGuestCopy(int slot) {
 }
 #endif
 
-void Context::EndFrame() {}
+// The frame limiter waits between this and Present: the GPU renders the frame meanwhile.
+void Context::EndFrame() {
+	Kick();
+}
 
 void Context::Present(PresentMode mode) {
 	if (!active_ || ReportQueueFault("present")) {
@@ -2256,6 +2270,8 @@ Image *Context::Color(Framebuffer *framebuffer) {
 		if (ReportQueueFault("acquire") || !EnsureSwapchain()) {
 			return nullptr;
 		}
+		// The game's own passes are recorded: the GPU renders them while this waits for a free swapchain image.
+		Kick();
 		acquired_ = device_->queue.acquireImage(swapchain_);
 	}
 	return acquired_ >= 0 && acquired_ < (int)backbuffers_.size() ? backbuffers_[acquired_].ptr : nullptr;
