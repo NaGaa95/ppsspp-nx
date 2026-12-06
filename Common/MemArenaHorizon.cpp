@@ -158,6 +158,22 @@ static void *ReserveVirtmem(size_t size, bool code, VirtmemReservation **reserva
 	return *reservation ? address : nullptr;
 }
 
+// A PSP address space whose base has no low 32 bits set: the JIT then keeps host pointers in registers
+// (pointerify), as on Android. Twice the room is found and its aligned part taken, with guards for an access a
+// little past either end.
+static void *ReserveAddressSpace(VirtmemReservation **reservation) {
+	static constexpr size_t GUARD = 0x1000000;
+	uintptr_t base = 0;
+	*reservation = nullptr;
+	virtmemLock();
+	if (const uintptr_t found = (uintptr_t)virtmemFindAslr(2 * PSP_ADDRESS_SPACE_SIZE + 2 * GUARD, 0x1000)) {
+		base = (found + GUARD + PSP_ADDRESS_SPACE_SIZE - 1) & ~(uintptr_t)(PSP_ADDRESS_SPACE_SIZE - 1);
+		*reservation = virtmemAddReservation((void *)(base - GUARD), PSP_ADDRESS_SPACE_SIZE + 2 * GUARD);
+	}
+	virtmemUnlock();
+	return *reservation ? (void *)base : ReserveVirtmem(PSP_ADDRESS_SPACE_SIZE, false, reservation);
+}
+
 struct ProcessHandleRequest {
 	Handle server;
 	Handle received;
@@ -358,7 +374,7 @@ u8 *MemArena::Find4GBBase() {
 		}
 	}
 	if (window) {
-		window->base = (uintptr_t)ReserveVirtmem(PSP_ADDRESS_SPACE_SIZE, false, &window->reservation);
+		window->base = (uintptr_t)ReserveAddressSpace(&window->reservation);
 	}
 	if (!window || !window->reservation) {
 		if (!memoryCodeMapped) {
