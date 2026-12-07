@@ -1161,6 +1161,12 @@ struct CHDImpl {
 struct ExtendedCoreFile {
 	core_file core;  // Must be the first struct member, for some tricky pointer casts.
 	uint64_t seekPos;
+	// Hunks are a few KB each, and a file is read hunk after hunk in the order they lie in the CHD: each a round trip
+	// to the host's file system, about 0.4 ms on a Switch. So a read that starts where the last one ended takes what
+	// follows with it, and the hunks after it are served from here.
+	static constexpr size_t AHEAD_SIZE = 64 * 1024;
+	std::vector<uint8_t> ahead;
+	uint64_t aheadPos = 0, lastEnd = UINT64_MAX;
 };
 
 chd_file *OpenCHDThroughLoader(FileLoader *fileLoader, std::string *error) {
@@ -1197,8 +1203,22 @@ chd_file *OpenCHDThroughLoader(FileLoader *fileLoader, std::string *error) {
 			return (size_t)0;
 		}
 		uint64_t totalSize = size * count;
-		size_t bytesRead = loader->ReadAt(coreFile->seekPos, totalSize, out_data);
+		const uint64_t pos = coreFile->seekPos;
+		size_t bytesRead;
+		if (pos == coreFile->lastEnd && totalSize <= ExtendedCoreFile::AHEAD_SIZE / 4 &&
+			(pos < coreFile->aheadPos || pos + totalSize > coreFile->aheadPos + coreFile->ahead.size())) {
+			coreFile->ahead.resize(ExtendedCoreFile::AHEAD_SIZE);
+			coreFile->ahead.resize(loader->ReadAt(pos, ExtendedCoreFile::AHEAD_SIZE, coreFile->ahead.data()));
+			coreFile->aheadPos = pos;
+		}
+		if (pos >= coreFile->aheadPos && pos + totalSize <= coreFile->aheadPos + coreFile->ahead.size()) {
+			memcpy(out_data, coreFile->ahead.data() + (pos - coreFile->aheadPos), totalSize);
+			bytesRead = totalSize;
+		} else {
+			bytesRead = loader->ReadAt(pos, totalSize, out_data);
+		}
 		coreFile->seekPos += bytesRead;
+		coreFile->lastEnd = coreFile->seekPos;
 		return bytesRead / size;
 	};
 	coreFile->core.fclose = [](core_file *file) {
