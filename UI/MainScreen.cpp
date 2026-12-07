@@ -345,7 +345,7 @@ public:
 
 		dc.Draw()->DrawImage(ImageID("I_LOGO"), logoX, logoY, 1.0f);
 
-		std::string versionString = PPSSPP_GIT_VERSION;
+		std::string versionString = g_Config.sVersionOverride.empty() ? PPSSPP_GIT_VERSION : g_Config.sVersionOverride;
 		// Strip the 'v' from the displayed version, and shorten the commit hash.
 		if (versionString.size() > 2) {
 			if (versionString[0] == 'v' && isdigit(versionString[1])) {
@@ -468,6 +468,9 @@ void MainScreen::CreateMainButtons(UI::LinearLayout *parent, bool portrait) {
 			System_ExitApp();
 		});
 		exitButton->SetRoundCorners(RoundCorners::All);
+		if (g_Config.bHideExitButton) {
+			exitButton->SetVisibility(V_GONE);
+		}
 #endif
 	}
 }
