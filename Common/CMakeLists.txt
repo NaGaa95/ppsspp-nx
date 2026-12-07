@@ -454,6 +454,7 @@ target_link_libraries(Common ${GlslangLibs})
 if(USE_LIBNX)
 	target_sources(Common PRIVATE SwitchSaltyNX.cpp SwitchSaltyNX.h switch_audren.c switch_audren.h)
 	target_sources(Common PRIVATE GPU/Deko3D/DekoContext.cpp GPU/Deko3D/DekoContext.h GPU/Deko3D/DekoMemoryPool.h)
+	target_sources(Common PRIVATE GPU/Deko3D/ShaderDiskCache.cpp GPU/Deko3D/ShaderDiskCache.h)
 	if(PPSSPP_SWITCH2)
 		# Switch 2: drako3d (deko3d's API on the Ampere GPU), the platform helpers, and the shader compiler bridge on uam2rt.
 		target_sources(Common PRIVATE nx2_platform.c nx2_platform.h nx2_gameshare.c nx2_gameshare.h GPU/Deko3D/UamBridgeSwitch2.cpp)

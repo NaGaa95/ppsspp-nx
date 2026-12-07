@@ -34,6 +34,7 @@
 #include "Common/Crypto/sha1.h"
 #include "Common/GPU/Deko3D/DekoMemoryPool.h"
 #include "Common/GPU/Deko3D/ShaderCompiler.h"
+#include "Common/GPU/Deko3D/ShaderDiskCache.h"
 #include "Common/GPU/Deko3D/LSFGFrameGenerator.h"
 #include "Common/GPU/Deko3D/LSFGFramePacer.h"
 #include "Common/GPU/Deko3D/LSFGShaders.h"
@@ -496,6 +497,8 @@ private:
 	SwitchLSFGDekoState frameGenerationState_;
 	bool highRefreshRequested_ = false;
 	std::future<Deko3DLSFG::PreparedShaders> framePreparation_;
+	// (made with the first shader, under CreateNativeShader's lock)
+	std::unique_ptr<Deko3DShaderDiskCache> shaderDiskCache_;
 	std::thread framePreparationThread_;
 	std::shared_ptr<std::atomic<bool>> framePreparationCancel_;
 	std::string frameShaderDirectory_;
@@ -1528,56 +1531,29 @@ ShaderModule *Context::CreateNativeShader(ShaderStage stage, ShaderLanguage lang
 	static std::mutex compilerMutex;
 	std::lock_guard<std::mutex> guard(compilerMutex);
 	std::string source((const char *)data, size), error;
-	struct CacheHeader {
-		uint32_t magic, version, stage, arrays, textures, binarySize;
-		uint8_t sourceHash[20], binaryHash[20];
-	} cache{};
-	cache.magic = 0x434B4544;
-	cache.version = 2;
-	cache.stage = (uint32_t)stage;
 #if defined(__SWITCH2__)
 	// (Ampere code from uam2rt: its own key and directory)
 	std::string identity = "uam2rt-1-ppsspp-5/" + StringFromInt((int)stage) + "/" + StringFromInt(textureBindingBase) + "/" + source;
-#else
-	std::string identity = "uam-c0d76aa9-ppsspp-5/" + StringFromInt((int)stage) + "/" + StringFromInt(textureBindingBase) + "/" + source;
-#endif
-	sha1((uint8_t *)identity.data(), (int)identity.size(), cache.sourceHash);
-	std::string key;
-	for (uint8_t byte : cache.sourceHash) {
-		key += StringFromFormat("%02x", byte);
-	}
-#if defined(__SWITCH2__)
 	const Path directory("/switch/ppsspp-nx/cache/drako3d");
 #else
+	std::string identity = "uam-c0d76aa9-ppsspp-5/" + StringFromInt((int)stage) + "/" + StringFromInt(textureBindingBase) + "/" + source;
 	const Path directory("/switch/ppsspp-nx/cache/deko3d");
 #endif
-	const Path cachePath = directory / (key + ".dksh");
+	uint8_t sourceHash[20];
+	sha1((uint8_t *)identity.data(), (int)identity.size(), sourceHash);
 	std::string compiledBytes;
 	uint32_t arrays = 0, textures = 0;
 	bool fromCache = false;
 	if (g_Config.bShaderCache) {
-		FILE *file = File::OpenCFile(cachePath, "rb");
-		if (file) {
-			CacheHeader saved{};
-			if (fread(&saved, sizeof(saved), 1, file) == 1 && saved.magic == cache.magic && saved.version == cache.version &&
-				saved.stage == cache.stage && !memcmp(saved.sourceHash, cache.sourceHash, 20) && saved.binarySize >= 24 &&
-				saved.binarySize <= 2 * 1024 * 1024) {
-				compiledBytes.resize(saved.binarySize);
-				uint8_t hash[20]{};
-				if (fread(compiledBytes.data(), 1, compiledBytes.size(), file) == compiledBytes.size() && fgetc(file) == EOF) {
-					sha1_context digest;
-					sha1_starts(&digest);
-					sha1_update(&digest, (uint8_t *)&saved, offsetof(CacheHeader, binaryHash));
-					sha1_update(&digest, (uint8_t *)compiledBytes.data(), (int)compiledBytes.size());
-					sha1_finish(&digest, hash);
-					fromCache = memcmp(hash, saved.binaryHash, 20) == 0;
-				}
-				if (fromCache) {
-					arrays = saved.arrays;
-					textures = saved.textures;
-				}
-			}
-			fclose(file);
+		if (!shaderDiskCache_) {
+			shaderDiskCache_ = std::make_unique<Deko3DShaderDiskCache>(directory);
+		}
+		Deko3DShaderDiskCache::Shader cached;
+		fromCache = shaderDiskCache_->Find(sourceHash, (uint32_t)stage, &cached);
+		if (fromCache) {
+			compiledBytes = std::move(cached.binary);
+			arrays = cached.arrays;
+			textures = cached.textures;
 		}
 	}
 	size_t binarySize = 0;
@@ -1651,26 +1627,8 @@ ShaderModule *Context::CreateNativeShader(ShaderStage stage, ShaderLanguage lang
 		return nullptr;
 	}
 	device_->shaderCodeDirty.store(true, std::memory_order_release);
-	if (!fromCache && g_Config.bShaderCache && File::CreateFullPath(directory)) {
-		cache.arrays = arrays;
-		cache.textures = textures;
-		cache.binarySize = (uint32_t)binarySize;
-		sha1_context digest;
-		sha1_starts(&digest);
-		sha1_update(&digest, (uint8_t *)&cache, offsetof(CacheHeader, binaryHash));
-		sha1_update(&digest, (uint8_t *)compiledBytes.data(), (int)compiledBytes.size());
-		sha1_finish(&digest, cache.binaryHash);
-		const Path temporary(cachePath.ToString() + ".tmp");
-		FILE *file = File::OpenCFile(temporary, "wb");
-		if (file) {
-			bool ok = fwrite(&cache, sizeof(cache), 1, file) == 1 && fwrite(binary, 1, binarySize, file) == binarySize;
-			ok = fclose(file) == 0 && ok;
-			if (ok) {
-				File::Rename(temporary, cachePath);
-			} else {
-				File::Delete(temporary);
-			}
-		}
+	if (!fromCache && shaderDiskCache_) {
+		shaderDiskCache_->Add(sourceHash, (uint32_t)stage, {arrays, textures, compiledBytes});
 	}
 	return shader.release();
 }
