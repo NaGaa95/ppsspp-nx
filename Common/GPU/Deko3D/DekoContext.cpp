@@ -499,7 +499,7 @@ private:
 	std::future<Deko3DLSFG::PreparedShaders> framePreparation_;
 	// (made with the first shader, under CreateNativeShader's lock)
 	std::unique_ptr<Deko3DShaderDiskCache> shaderDiskCache_;
-	std::thread framePreparationThread_;
+	std::thread framePreparationThread_, compilerWarmup_;
 	std::shared_ptr<std::atomic<bool>> framePreparationCancel_;
 	std::string frameShaderDirectory_;
 	bool framePreparationPerformance_ = true, framePreparationStarted_ = false, frameGenerationFailed_ = false;
@@ -612,6 +612,28 @@ bool Context::Init(void *window, std::string *error) {
 	if (!nullTexture_ || !defaultSampler_) {
 		return false;
 	}
+	// The first compile of a process sets the compilers up, about 400 ms on a Switch on top of the compile itself.
+	// Here it runs on the render core, which has no thread of its own with this backend, instead of in the frame
+	// that draws with a game's first new shader.
+	compilerWarmup_ = std::thread([] {
+		SetCurrentThreadName("DekoCompilerWarmup");
+		SetCurrentThreadAffinity(ThreadAffinityRole::RENDER_CORE_COMPUTE);
+		static const char *const vertex = "#version 450\n"
+										  "layout(location = 0) in vec4 position;\n"
+										  "layout(location = 0) out vec2 uv;\n"
+										  "void main() { uv = position.xy; gl_Position = position; }\n";
+		static const char *const fragment = "#version 450\n"
+											"layout(set = 0, binding = 1) uniform sampler2D tex;\n"
+											"layout(location = 0) in vec2 uv;\n"
+											"layout(location = 0) out vec4 color;\n"
+											"void main() { color = texture(tex, uv); }\n";
+		std::string binary, error;
+		uint32_t arrays = 0, textures = 0;
+		if (!CompileDeko3DShader(ShaderStage::Vertex, vertex, &binary, &arrays, &textures, &error, 1, nullptr, nullptr) ||
+			!CompileDeko3DShader(ShaderStage::Fragment, fragment, &binary, &arrays, &textures, &error, 1, nullptr, nullptr)) {
+			WARN_LOG(Log::G3D, "deko3d compiler warm-up: %s", error.c_str());
+		}
+	});
 	initialized_ = true;
 	return true;
 }
@@ -626,6 +648,9 @@ Context::~Context() {
 	}
 	if (framePreparationThread_.joinable()) {
 		framePreparationThread_.join();
+	}
+	if (compilerWarmup_.joinable()) {
+		compilerWarmup_.join();
 	}
 	if (device_ && device_->queue) {
 		if (!device_->queue.isInErrorState()) {
