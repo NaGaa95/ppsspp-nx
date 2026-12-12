@@ -34,6 +34,16 @@
 #include "Core/ConfigValues.h"
 #include "Core/Util/RecentFiles.h"
 
+std::string OSXLocaleIdentifier() {
+    NSString *identifier = [[NSLocale currentLocale] objectForKey:NSLocaleIdentifier];
+    if (!identifier) {
+        return "";
+    }
+    // Drop keywords, like the "@rg=sezzzz" of a region setting that differs from the language's.
+    std::string result = identifier.UTF8String;
+    return result.substr(0, result.find('@'));
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -438,7 +448,7 @@ static bool CanUseSaveStates(bool isSaveAction) {
     }].enabledWhen = inGame;
     [self addSeparatorTo:menu];
 
-    [self addItem:DesktopUI("Take Screenshot") to:menu action:^{
+    [self addItem:DesktopUI("Take screenshot") to:menu action:^{
         TakeUserScreenshot();
     }];
     [self addItem:DesktopUI("Save frame dump") to:menu action:^{

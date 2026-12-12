@@ -110,6 +110,10 @@ void *MemArena::CreateView(s64 offset, size_t size, void *base) {
 void MemArena::ReleaseView(s64 offset, void *view, size_t size) {
 }
 
+void MemArena::ReleaseViewSpace(u8 *base) {
+	(void)base;
+}
+
 u8 *MemArena::Find4GBBase() {
 	if (!arena)
 		arena = memalign(0x1000, ARENA_SIZE);
@@ -253,6 +257,58 @@ bool MemArena::GrabMemSpace(size_t size) {
 	return memorySrcBase != 0;
 }
 
+static void DropReservation(VirtmemReservation *&reservation) {
+	if (reservation) {
+		virtmemLock();
+		virtmemRemoveReservation(reservation);
+		virtmemUnlock();
+		reservation = nullptr;
+	}
+}
+
+// The kernel refuses code memory that overlaps its heap, alias or shadow stack regions.
+// virtmemFindCodeMemory() skips the first two, but not the shadow stack, which ASLR places.
+// Ask for another address when the kernel turns one down.
+static bool MapCodeMemory() {
+	Handle process = OwnProcessHandle();
+	if (process == INVALID_HANDLE) {
+		return false;
+	}
+
+	Result lastResult = 0;
+	for (int attempt = 0; attempt < 64; ++attempt) {
+		VirtmemReservation *reservation = nullptr;
+		const uintptr_t codeBase = (uintptr_t)ReserveVirtmem(memoryBackingSize, true, &reservation);
+		if (!codeBase) {
+			return false;
+		}
+
+		Result rc = svcMapProcessCodeMemory(process, (u64)codeBase, (u64)memorySrcBase, memoryBackingSize);
+		if (R_SUCCEEDED(rc)) {
+			rc = svcSetProcessMemoryPermission(process, codeBase, memoryBackingSize, Perm_Rx);
+			if (R_SUCCEEDED(rc)) {
+				memoryCodeBase = codeBase;
+				memoryCodeReservation = reservation;
+				memoryCodeMapped = true;
+				return true;
+			}
+			if (R_FAILED(svcUnmapProcessCodeMemory(process, (u64)codeBase, (u64)memorySrcBase, memoryBackingSize))) {
+				// The heap pages remain mapped by the kernel. Keep the mapping state so ReleaseSpace() won't free them.
+				memoryCodeBase = codeBase;
+				memoryCodeReservation = reservation;
+				memoryCodeMapped = true;
+				return false;
+			}
+		}
+
+		lastResult = rc;
+		DropReservation(reservation);
+	}
+
+	printf("Failed to map the source memory as code memory... err: %d\n", lastResult);
+	return false;
+}
+
 void MemArena::ReleaseSpace() {
 	for (const auto &view : memoryViews) {
 		if (view.address) {
@@ -385,23 +441,9 @@ u8 *MemArena::Find4GBBase() {
 	if (!memoryBase) {
 		memoryBase = window->base;
 	}
-	if (!memoryCodeMapped) {
-		memoryCodeBase = (uintptr_t)ReserveVirtmem(memoryBackingSize, true, &memoryCodeReservation);
-		if (!memoryCodeBase) {
-			ReleaseSpace();
-			return nullptr;
-		}
-		Result rc = svcMapProcessCodeMemory(OwnProcessHandle(), (u64)memoryCodeBase, (u64)memorySrcBase, memoryBackingSize);
-		if (R_FAILED(rc)) {
-			ReleaseSpace();
-			return nullptr;
-		}
-		memoryCodeMapped = true;
-		rc = svcSetProcessMemoryPermission(OwnProcessHandle(), memoryCodeBase, memoryBackingSize, Perm_Rx);
-		if (R_FAILED(rc)) {
-			ReleaseSpace();
-			return nullptr;
-		}
+	if (!memoryCodeMapped && !MapCodeMemory()) {
+		ReleaseSpace();
+		return nullptr;
 	}
 
 	return (u8 *)window->base;

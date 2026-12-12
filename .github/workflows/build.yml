@@ -195,6 +195,44 @@ jobs:
         echo "Visual Studio: $VS_PATH"
         make -C libretro -f Makefile -j4 platform=${{ matrix.platform }} VsInstallRoot="$(cygpath -u "$VS_PATH")"
 
+  build-msys2-clang64:
+    name: build (MSYS2 CLANG64)
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+    - name: Disable Git line ending conversion
+      shell: pwsh
+      run: git config --global core.autocrlf input
+
+    - uses: actions/checkout@v7
+
+    - name: Setup MSYS2
+      uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      with:
+        msystem: CLANG64
+        update: true
+        install: >-
+          git
+          make
+        pacboy: >-
+          toolchain:p
+          cmake:p
+          sdl3:p
+          sdl3-ttf:p
+
+    - name: Check out submodules
+      shell: msys2 {0}
+      run: .github/checkout-submodules.sh
+
+    - name: Build headless and unit tests
+      shell: msys2 {0}
+      run: ./b.sh --headless --unittest
+
+    - name: Execute unit tests
+      shell: msys2 {0}
+      run: ./build/PPSSPPUnitTest.exe all
+
   test-windows:
     runs-on: windows-latest
     needs: build-windows
@@ -383,16 +421,15 @@ jobs:
 
     - name: Install Linux dependencies
       if: runner.os == 'Linux' && matrix.extra != 'android' && !matrix.triple
+      # A stalled mirror otherwise holds the job until the 6 hour job timeout.
+      timeout-minutes: 12
       run: |
         sudo apt-get update -y -qq
-        sudo apt-get install libsdl3-dev libgl1-mesa-dev libglu1-mesa-dev libsdl3-ttf-dev libfontconfig1-dev libfribidi-dev libcurl4-openssl-dev
-
-    - name: Install macOS SDL3 dependencies
-      if: runner.os == 'macOS' && matrix.id == 'macos'
-      run: brew install sdl3 sdl3_ttf
+        sudo apt-get install -y libsdl3-dev libgl1-mesa-dev libglu1-mesa-dev libsdl3-ttf-dev libfontconfig1-dev libfribidi-dev libcurl4-openssl-dev
 
     - name: Install cross-compilation dependencies
       if: matrix.triple
+      timeout-minutes: 12
       run: |
         sudo apt-get update -y -qq
         sudo apt-get install -y gcc-14-${{ matrix.triple }} g++-14-${{ matrix.triple }} binutils-${{ matrix.triple }} libgl-dev libglu1-mesa-dev qemu-user
@@ -483,6 +520,10 @@ jobs:
           cp build*/$BUILD_CONFIGURATION/PPSSPPSDL ppsspp/
         elif [ -e build*/PPSSPPSDL.app ]; then
           cp -a build*/PPSSPPSDL.app ppsspp/
+          # The linker only signs the executable, which leaves the bundle's signature invalid, and
+          # a quarantined download then says "damaged". Sign the whole bundle ad-hoc (no identity).
+          codesign --force --deep -s - ppsspp/PPSSPPSDL.app
+          codesign --verify --deep --strict ppsspp/PPSSPPSDL.app
           # GitHub Actions zipping kills symlinks and permissions.
           pushd ppsspp
           zip -qry PPSSPPSDL.zip PPSSPPSDL.app
@@ -533,6 +574,15 @@ jobs:
       working-directory: ppsspp
       run: mv PPSSPPSDL.zip PPSSPPSDL-macOS-${GITHUB_REF_NAME}.zip
 
+    # The release's description. A point release (v2.0.1) links the news post of its series
+    # (release-2.0), which gets updated for the point releases.
+    - name: Write release description
+      if: github.ref_type == 'tag' && (matrix.id == 'macos' || matrix.id == 'ios')
+      run: |
+        SERIES=$(echo "${GITHUB_REF_NAME#v}" | cut -d. -f1,2)
+        echo "PPSSPP is a cross-platform PSP emulator. See the [release announcement](https://www.ppsspp.org/news/release-${SERIES}/) for what's new, and the [downloads page](https://www.ppsspp.org/download/) for all platforms." > release-body.md
+        cat release-body.md
+
     - name: Upload macOS & iOS release
       uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
       if: github.ref_type == 'tag' && (matrix.id == 'macos' || matrix.id == 'ios')
@@ -541,12 +591,7 @@ jobs:
           ppsspp/*.zip
           ppsspp/*.ipa
           ppsspp/*.deb
-        body: >
-          PPSSPP is a cross-platform PSP emulator.
-          Visit PPSSPP [official website](https://ppsspp.org)
-          for a [full changelog](https://ppsspp.org/index.html#news)
-          as well as the [downloads section](https://ppsspp.org/downloads.html)
-          for other platforms.
+        body_path: release-body.md
 
     # The test entries run the tests right here. A job of their own could only wait for the whole
     # build matrix, which held them back until the slowest unrelated build was done. These come
@@ -602,7 +647,8 @@ jobs:
 
   test-headless-alpine:
     runs-on: ubuntu-latest
-    container: 
+    container:
+      # Not pinned on purpose: the same base as the Dockerfile, whose published image should get Alpine's security updates.
       image: alpine:latest
       options: --shm-size=8g
     steps:
@@ -644,7 +690,7 @@ jobs:
   build_libretro_switch:
     runs-on: ubuntu-latest
     container:
-      image: devkitpro/devkita64
+      image: devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
     steps:
     - uses: actions/checkout@v7
       with:
@@ -674,7 +720,10 @@ jobs:
   build_libretro_switch2:
     runs-on: ubuntu-latest
     container:
-      image: reallibretroretroarch/libretro-build-libounce-devkitpro
+      # Pinned: the image is only published as :latest, and its updates have
+      # changed libounce's headers under us (kaihen.h, 2026-12-07). Move the
+      # digest on purpose, after a build against the new one.
+      image: reallibretroretroarch/libretro-build-libounce-devkitpro@sha256:0131c16539183ee34ad6912f3344fd2376673f99a402cf589729527b6431f65d
       options: --user root
     steps:
     - uses: actions/checkout@v7
@@ -703,7 +752,9 @@ jobs:
   build_switch_standalone:
     runs-on: ubuntu-latest
     container:
-      image: devkitpro/devkita64
+      # Keep in step with build_libretro_switch. SWITCH_SDL_SHA alone keys the SDL3 cache, so moving
+      # this pin to a new toolchain also needs a cache key bump.
+      image: devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
     env:
       # p-sam's SDL3 Switch port (branch switch-sdl-3.4.12-audout). See docs/switch.md.
       SWITCH_SDL_REPO: https://github.com/p-sam/SDL

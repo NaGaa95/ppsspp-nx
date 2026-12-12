@@ -25,6 +25,7 @@ SDLJoystick *joystick = NULL;
 #if PPSSPP_PLATFORM(SWITCH)
 #include <cstdio>
 #endif
+#include <mutex>
 
 #if !PPSSPP_PLATFORM(SWITCH)
 // It runs an external program (zenity, kdialog...), and the Switch has none.
@@ -323,6 +324,18 @@ struct WindowState {
 	bool update;
 };
 static WindowState g_windowState;
+
+// SDL only lets the main thread read the clipboard, and the UI asks for it from the emu thread in
+// Vulkan mode. So the main thread keeps a copy, refreshed whenever the clipboard changes.
+static std::mutex g_clipboardMutex;
+static std::string g_clipboardText;
+
+static void UpdateClipboardCopy() {
+	char *text = SDL_GetClipboardText();
+	std::lock_guard<std::mutex> guard(g_clipboardMutex);
+	g_clipboardText = text ? text : "";
+	SDL_free(text);
+}
 
 #if !PPSSPP_PLATFORM(MAC)
 // -1 until polled, or without a battery.
@@ -841,8 +854,12 @@ static void InitSDLAudioDevice(const std::string &name = "") {
 	fmt.channels = 2;
 #if PPSSPP_PLATFORM(SWITCH)
 	SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "2048");
-#endif
 	g_audioFramesPerBuffer = std::max(g_Config.iSDLAudioBufferSize, 128);
+#else
+	g_audioFramesPerBuffer = std::max(g_Config.iSDLAudioBufferSize, 128);
+	// SDL3 takes the buffer size as a hint, which it may round or ignore on some platforms.
+	SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string(g_audioFramesPerBuffer).c_str());
+#endif
 
 	std::string startDevice = name;
 	if (startDevice.empty()) {
@@ -1418,6 +1435,13 @@ std::string System_GetProperty(SystemProperty prop) {
 		default: return "en_US";
 		}
 #else
+#if PPSSPP_PLATFORM(MAC)
+		// An app started from Finder has no LANG for setlocale() to read, so ask the system, like iOS does.
+		std::string identifier = OSXLocaleIdentifier();
+		if (!identifier.empty()) {
+			return identifier;
+		}
+#endif
 		// Get user-preferred locale from OS
 		setlocale(LC_ALL, "");
 		std::string locale(setlocale(LC_ALL, NULL));
@@ -1443,7 +1467,10 @@ std::string System_GetProperty(SystemProperty prop) {
 #endif
 	}
 	case SYSPROP_CLIPBOARD_TEXT:
-		return SDL_HasClipboardText() ? SDL_GetClipboardText() : "";
+	{
+		std::lock_guard<std::mutex> guard(g_clipboardMutex);
+		return g_clipboardText;
+	}
 	case SYSPROP_AUDIO_DEVICE_LIST:
 		{
 			std::string result;
@@ -2287,6 +2314,9 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
 		}
 		break;
 
+	case SDL_EVENT_CLIPBOARD_UPDATE:
+		UpdateClipboardCopy();
+		break;
 	case SDL_EVENT_DROP_BEGIN:
 		g_dropBootedFile = false;
 		break;
@@ -2508,6 +2538,7 @@ int main(int argc, char *argv[]) {
 
 	const char *videoDriver = SDL_GetCurrentVideoDriver();
 	fprintf(stderr, "Info: SDL video driver: %s\n", videoDriver ? videoDriver : "(none)");
+	UpdateClipboardCopy();
 
 	fprintf(stderr, "Info: We compiled against SDL version %d.%d.%d", SDL_VERSIONNUM_MAJOR(compiled), SDL_VERSIONNUM_MINOR(compiled), SDL_VERSIONNUM_MICRO(compiled));
 	if (compiled != linked) {

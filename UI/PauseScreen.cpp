@@ -43,6 +43,7 @@
 #include "Core/Reporting.h"
 #include "Core/Dialog/PSPSaveDialog.h"
 #include "Core/SaveState.h"
+#include "Core/Screenshot.h"
 #include "Core/System.h"
 #include "Core/Core.h"
 #include "Core/Config.h"
@@ -563,7 +564,7 @@ void GamePauseScreen::CreateSavestateControls(UI::LinearLayout *leftColumnItems,
 #if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
 		UI::Button *saveUndoButton = buttonRow->Add(SwitchUI::UndoButton(pa->T("Undo last save")));
 #else
-		UI::Button *saveUndoButton = buttonRow->Add(new Button(pa->T("Undo last save"), ImageID("I_CHEVRON_LEFT"), new LinearLayoutParams(WRAP_CONTENT, ITEM_HEIGHT)));
+		UI::Button *saveUndoButton = buttonRow->Add(new Button(pa->T("Undo last save"), ImageID("I_NAVIGATE_BACK"), new LinearLayoutParams(WRAP_CONTENT, ITEM_HEIGHT)));
 #endif
 		saveUndoButton->SetEnabled(SaveState::HasUndoLastSave(saveStatePrefix_));
 		saveUndoButton->OnClick.Add([this](UI::EventParams &e) {
@@ -661,6 +662,12 @@ void GamePauseScreen::CreateViews() {
 		} else {
 			title = g_paramSFO.GetValueString("TITLE");
 		}
+
+		if (title.empty()) {
+			// Fall back to filename (this happens for plain elfs for example).
+			title = gamePath_.GetFilename();
+		}
+
 		TopBar *topBar = new TopBar(*screenManager()->getUIContext(), TopBarFlags::ContextMenuButton, title, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, Margins(12, 12, 12, 0)));
 		layoutRoot->Add(topBar);
 
@@ -689,8 +696,10 @@ void GamePauseScreen::CreateViews() {
 		char buf[256];
 		size_t sz = Achievements::GetRichPresenceMessage(buf, sizeof(buf));
 		if (sz != (size_t)-1) {
+			saveDataScrollItems->Add(new Spacer(12.0f));
 			saveDataScrollItems->Add(new TextView(std::string_view(buf, sz), FLAG_WRAP_TEXT, true, new UI::LinearLayoutParams(Margins(5, 5))));
 		}
+		saveDataScrollItems->Add(new Spacer(12.0f));
 	}
 
 	if (IsNetworkConnected()) {
@@ -1031,6 +1040,14 @@ void GamePauseScreen::ShowContextMenu(UI::View *menuButton, bool portrait) {
 				FinishNextFrame(DR_BACK);  // resume
 			});
 		});
+		auto pa = GetI18NCategory(I18NCat::PAUSE);
+		Choice *screenshot = parent->Add(new Choice(pa->T("Take screenshot"), ImageID("I_DISPLAY")));
+		screenshot->OnClick.Add([](UI::EventParams &e) {
+			// The game's image, not the menu covering it.
+			TakeUserScreenshot(true);
+		});
+		// The game image can't be read back while paused with skip buffer effects on.
+		screenshot->SetEnabled(!g_Config.bSkipBufferEffects);
 #if !defined(PPSSPP_SWITCH_SDL_LAUNCHER)
 		auto dev = GetI18NCategory(I18NCat::DEVELOPER);
 		parent->Add(new Choice(dev->T("DevMenu"), ImageID("I_DEBUGGER")))->OnClick.Add([this](UI::EventParams &e) {

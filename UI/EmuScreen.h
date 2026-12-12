@@ -103,7 +103,9 @@ private:
 	bool hasVisibleUI();
 	void renderUI();
 
-	void AutoLoadSaveState();
+	// Returns true if a savestate load was started.
+	bool AutoLoadSaveState();
+	void SetAutomationReady();
 	bool checkPowerDown();
 	void leaveGame();
 
@@ -115,6 +117,8 @@ private:
 	UI::Event OnDevMenu;
 	bool bootPending_ = true;
 	bool bootIsReset_ = false;
+	// The boot waited for iCloud to download the game (iOS).
+	bool waitedForCloudDownload_ = false;
 	Path gamePath_;
 	Path mountIso_;
 	std::optional<bool> umdAutoboot_;
@@ -170,6 +174,7 @@ private:
 	double ignoreCharsUntil_ = 0.0;
 
 	UI::Button *cardboardDisableButton_ = nullptr;
+	UI::View *playHereView_ = nullptr;  // "Play on this screen", while the game is on another output.
 
 	std::string extraAssertInfoStr_;
 
@@ -194,6 +199,19 @@ private:
 	// The PSP's game start intro, while a game boots (see GameBootAnimation).
 	std::unique_ptr<GameBootAnimation> gameBoot_;
 };
+
+// For taking screenshots of a game from the command line. NativeInit() fills in the options.
+struct EmuScreenAutomation {
+	bool loadNewestState = false;
+	bool noRecent = false;
+	// Seconds after the game is ready to open the pause screen. Negative: don't.
+	double pauseScreenAfter = -1.0;
+	// When the game became ready (its savestate loaded or failed to, or there was none).
+	double readyTime = 0.0;
+	// When a screenshot can be counted from: readyTime, or when the pause screen opened. 0 until then.
+	double screenshotClockStart = 0.0;
+};
+extern EmuScreenAutomation g_emuScreenAutomation;
 
 bool MustRunBehind();
 bool ShouldRunBehind();

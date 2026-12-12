@@ -544,7 +544,7 @@ static void BuildGraphicsPage(SettingsPage *page) {
 	}
 
 	// Experimental, allow some VR features without OpenXR
-	if (GetGPUBackend() == GPUBackend::OPENGL) {
+	if (GetGPUBackend() == GPUBackend::VULKAN) {
 		page->Header({ I18NCat::VR, "Virtual reality" });
 		page->Setting(&g_Config.bForceVR);
 	}
@@ -634,8 +634,8 @@ void BuildDeveloperToolsPage(SettingsPage *page) {
 	};
 
 	link({ I18NCat::MAINSETTINGS, "General" }, &BuildGeneralPage);
-	link({ I18NCat::DEVELOPER, "Texture Replacement" }, &BuildTextureReplacementPage);
 	link({ I18NCat::MAINSETTINGS, "Graphics" }, &BuildGraphicsPage);
+	link({ I18NCat::DEVELOPER, "Texture Replacement" }, &BuildTextureReplacementPage);
 	link({ I18NCat::MAINSETTINGS, "Networking" }, &BuildNetworkPage);
 	link({ I18NCat::MAINSETTINGS, "Audio" }, &BuildAudioPage);
 	link({ I18NCat::DEVELOPER, "Tests" }, &BuildTestsPage);
