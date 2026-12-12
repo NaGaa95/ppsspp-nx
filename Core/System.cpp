@@ -520,6 +520,8 @@ static bool CPU_Init(FileLoader *fileLoader, IdentifiedFileType type, std::strin
 			auto er = GetI18NCategory(I18NCat::ERRORS);
 #if PPSSPP_PLATFORM(UWP)
 			*errorString = er->T("PS1NotSupportedXbox", "PS1 games can't run on Xbox yet.");
+#elif defined(__SWITCH2__)
+			*errorString = er->T("PS1NotSupportedSwitch2", "PS1 games aren't supported on Nintendo Switch 2 yet (kaiHEN doesn't support the memory mirroring required by the Media Engine).");
 #else
 			*errorString = er->T("PS1NotSupported32Bit", "PS1 games need a 64-bit version of PPSSPP, and this one is 32-bit.");
 #endif

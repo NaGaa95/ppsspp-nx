@@ -73,7 +73,6 @@ void BuildAudioSettings(SettingsPage *page) {
 
 	page->Header();
 
-#if !defined(PPSSPP_SWITCH_SDL_LAUNCHER)
 	page->Setting(&g_Config.bUISound);
 	page->Setting(&g_Config.iUIVolume).LiveUpdate().Enabled(&g_Config.bUISound).OnChange([](EventParams &e) {
 		static double lastTimePlayed = 0.0;
@@ -95,12 +94,17 @@ void BuildAudioSettings(SettingsPage *page) {
 	});
 
 	page->Setting(&g_Config.iGamePreviewVolume);
+#if !defined(PPSSPP_SWITCH_SDL_LAUNCHER)
 #ifdef PPSSPP_HAS_MUTE_ON_LOST_FOCUS
 	page->Setting(&g_Config.bMuteOnLostFocus);
 #endif
 #endif
 
-#if defined(SDL)
+#if PPSSPP_PLATFORM(SWITCH)
+	page->Header("Audio backend");
+	page->Setting(&g_Config.iSwitchAudioBackend).Hint({ I18NCat::DIALOG, "This change will not take effect until PPSSPP is restarted." });
+	page->Setting(&g_Config.iSwitchAudioBuffer).Hint({ I18NCat::DIALOG, "This change will not take effect until PPSSPP is restarted." });
+#elif defined(SDL)
 	page->Header("Audio backend");
 #if !defined(PPSSPP_SWITCH_SDL_LAUNCHER)
 	std::vector<std::string> audioDeviceList;

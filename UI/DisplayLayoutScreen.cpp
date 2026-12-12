@@ -49,6 +49,9 @@
 #include "GPU/Common/FramebufferManagerCommon.h"
 #include "GPU/Common/Overlay.h"
 #include "GPU/Common/PresentationCommon.h"
+#if PPSSPP_PLATFORM(SWITCH)
+#include "UI/SwitchLibraryScreen.h"
+#endif
 
 static const int leftColumnWidth = 200;
 static const float orgRatio = 1.764706f;  // 480.0 / 272.0
@@ -404,6 +407,23 @@ void DisplayLayoutScreen::CreateViews() {
 		const DeviceOrientation orientation = GetDeviceOrientation();
 		browseOverlay->OnClick.Add([this, orientation](UI::EventParams &) {
 			auto gr = GetI18NCategory(I18NCat::GRAPHICS);
+#if PPSSPP_PLATFORM(SWITCH)
+			Path start = GetSysDirectory(DIRECTORY_CUSTOM_OVERLAYS);
+			if (!File::Exists(start)) {
+				start = GetSysDirectory(DIRECTORY_MEMSTICK_ROOT);
+			}
+			screenManager()->push(CreateSwitchImagePickerScreen(start, [this, orientation](const Path &source) {
+				std::string id;
+				if (!source.empty() && ImportOverlayImage(source, &id)) {
+					g_Config.GetDisplayLayoutConfig(orientation).sOverlay = id;
+					NotifyPostChanges();
+					RecreateViews();
+				} else if (!source.empty()) {
+					auto gr = GetI18NCategory(I18NCat::GRAPHICS);
+					g_OSD.Show(OSDType::MESSAGE_ERROR, gr->T("Overlay images must be PNG files"));
+				}
+			}));
+#else
 			const Path savePath = GetSysDirectory(DIRECTORY_CUSTOM_OVERLAYS) / "imported.png";
 			System_BrowseForImage(GetRequesterToken(), gr->T("Load overlay image..."), savePath, [this, orientation, savePath](std::string_view value, int converted) {
 				// If the platform converted the image, it's been saved to savePath already.
@@ -420,6 +440,7 @@ void DisplayLayoutScreen::CreateViews() {
 					g_OSD.Show(OSDType::MESSAGE_ERROR, gr->T("Overlay images must be PNG files"));
 				}
 			});
+#endif
 		});
 	}
 

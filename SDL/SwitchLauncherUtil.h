@@ -149,12 +149,15 @@ inline const std::vector<std::string_view> &LauncherSettingKeys(std::string_view
 	static const std::vector<std::string_view> cpu{
 		"CPUCore",
 		"CPUSpeed",
+		"ForceLagSync2",
 		"FastMemoryAccess",
+		"CacheFullIsoInRam",
 		"IOTimingMethod",
 	};
 	static const std::vector<std::string_view> graphics{
-		"GraphicsBackend", "InternalResolution", "MultiSampleLevel",	  "VerticalSync",	  "LowLatencyPresent",	 "InflightFrames",
-		"FrameSkip",	   "AutoFrameSkip",		 "RenderDuplicateFrames", "TextureFiltering", "Smart2DTexFiltering", "AnisotropyLevel",
+		"GraphicsBackend", "InternalResolution", "SoftwareRenderer",	  "MultiSampleLevel",	  "VerticalSync",	  "LowLatencyPresent",
+		"InflightFrames",  "LimitFrameRateTo30", "FrameSkip",			  "AutoFrameSkip",		  "RenderDuplicateFrames",
+		"TextureFiltering", "Smart2DTexFiltering", "AnisotropyLevel",
 	};
 	static const std::vector<std::string_view> textures{
 		"TexScalingLevel", "TexScalingType", "TexDeposterize", "ReplaceTextures", "ReplacementTextureLoadSpeed",
@@ -171,15 +174,16 @@ inline const std::vector<std::string_view> &LauncherSettingKeys(std::string_view
 		"AnalogAltSpeedPercent",
 	};
 	static const std::vector<std::string_view> audio{
-		"SwitchAudioBackend", "SwitchAudioBuffer", "Enable", "GameVolume", "ReverbRelativeVolume", "AltSpeedRelativeVolume", "AchievementVolume", "AudioSyncMode", "FillAudioGaps",
+		"SwitchAudioBackend", "SwitchAudioBuffer", "Enable", "GameVolume", "ReverbRelativeVolume", "AltSpeedRelativeVolume",
+		"AchievementVolume",  "UISound",		   "UIVolume", "UISoundTheme", "GamePreviewVolume", "AudioSyncMode", "FillAudioGaps",
 	};
 	static const std::vector<std::string_view> system{
-		"PSPModel", "NickName", "GameLanguage", "ButtonPreference", "ParamTimeFormat", "ParamDateFormat", "DayLightSavings", "MemStickSize",
+		"PSPModel", "NickName", "GameLanguage", "ButtonPreference", "ParamTimeFormat", "ParamDateFormat", "DayLightSavings",
+		"HomeScreenStyle", "GameBootAnimation", "MemStickSize",
 	};
 	static const std::vector<std::string_view> controls{
-		"AnalogLimiterDeadzone", "AnalogTriggerThreshold", "AnalogStickThreshold", "RapidFileInterval",
-		"ShowTouchControls",	 "TouchButtonStyle",	   "TouchButtonOpacity",   "TouchButtonHideSeconds",
-		"DisableDpadDiagonals",	 "AutoCenterTouchAnalog",  "StickyTouchDPad",
+		"ShowTouchControls", "TouchButtonStyle", "TouchButtonOpacity", "TouchButtonHideSeconds", "TouchGliding",
+		"DisableDpadDiagonals", "AutoCenterTouchAnalog", "StickyTouchDPad",
 	};
 	static const std::vector<std::string_view> network{
 		"EnableWlan",

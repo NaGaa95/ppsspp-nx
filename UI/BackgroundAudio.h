@@ -61,6 +61,10 @@ public:
 	// The load task's body: loads until no reload is asked for (see ReloadSamples).
 	void RunSampleLoads();
 
+	bool HasActivePlays() {
+		std::lock_guard<std::mutex> guard(mutex_);
+		return !plays_.empty() || !queue_.empty();
+	}
 	// Whether the system dialogs in games get the PSP firmware's sounds too (UISoundStyle::FIRMWARE,
 	// with a firmware).
 	bool FirmwareExtras() const { return firmwareExtras_; }
@@ -101,6 +105,12 @@ public:
 	double PreviewVideoTime(const Path &game, bool pmfHasAudio, double ownTime);
 
 private:
+	friend class PMFAudioDecodeTask;
+	struct PMFDecodeTarget {
+		std::mutex lock;
+		BackgroundAudio *audio;
+		explicit PMFDecodeTarget(BackgroundAudio *a) : audio(a) {}
+	};
 	void Clear(bool hard);
 	bool ReadSamples(int frames);
 
@@ -109,6 +119,7 @@ private:
 		BUFSIZE = 22050,
 	};
 
+	std::shared_ptr<PMFDecodeTarget> pmfTarget_;
 	std::mutex mutex_;
 	Path bgGamePath_;
 	std::atomic<bool> sndLoadPending_;

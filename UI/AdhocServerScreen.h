@@ -32,6 +32,9 @@ struct AdhocGame {
 	std::vector<std::string> game_ids;
 };
 
+std::vector<AdhocGame> ParseStatusXML(const std::string &xmlInput);
+std::vector<AdhocGame> ParseDataJson(std::string_view json);
+
 class AdhocServerCompactInfo : public UI::LinearLayout {
 public:
 	AdhocServerCompactInfo(const AdhocServerListEntry &entry, UI::LayoutParams *layoutParams = nullptr);

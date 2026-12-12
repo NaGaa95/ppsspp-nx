@@ -215,7 +215,7 @@ void BuildGraphicsSettings(SettingsPage *page) {
 #endif
 
 #if PPSSPP_PLATFORM(SWITCH)
-	if (g_Config.iGPUBackend == (int)GPUBackend::VULKAN) {
+	if (g_Config.iGPUBackend == (int)GPUBackend::VULKAN || g_Config.iGPUBackend == (int)GPUBackend::DEKO3D) {
 		page->Bool(&g_Config.bSwitchFrameGeneration, "LSFG 2x").EnabledFunc([] { return !PSP_IsInited() && SwitchLSFG_IsInstalled(); });
 		page->Custom("Optical flow resolution", [host](UI::ViewGroup *parent) -> UI::View * {
 			static const char *names[] = { "Quarter", "Half", "Full" };

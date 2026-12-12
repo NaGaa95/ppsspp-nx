@@ -124,13 +124,21 @@ int main() {
 		assert(!keys.empty());
 		assert(std::set<std::string_view>(keys.begin(), keys.end()).size() == keys.size());
 		for (auto key : keys) {
-			assert(key != "FileLogging" && key != "CheckForNewVersion" && key != "DiscordRichPresence" && key != "UISound");
+			assert(key != "FileLogging" && key != "CheckForNewVersion" && key != "DiscordRichPresence");
 			assert(key != "VulkanDevice" && key != "CameraDevice" && key != "ExternalDisplay" && key != "GpuLogProfiler");
 			assert(key != "AndroidAudioBackend" && key != "AudioDevice" && key != "MicDevice" && key != "HapticFeedback");
 			assert(key != "EnableUPnP");
 		}
 	}
 	assert(LauncherSettingKeys("Graphics")[1] == "InternalResolution");
+	auto hasKey = [](std::string_view section, std::string_view target) {
+		const auto &keys = LauncherSettingKeys(section);
+		return std::find(keys.begin(), keys.end(), target) != keys.end();
+	};
+	assert(hasKey("CPU", "ForceLagSync2") && hasKey("CPU", "CacheFullIsoInRam"));
+	assert(hasKey("Graphics", "SoftwareRenderer") && hasKey("Graphics", "LimitFrameRateTo30"));
+	assert(hasKey("Sound", "UISound") && hasKey("Sound", "UIVolume") && hasKey("Sound", "UISoundTheme") && hasKey("Sound", "GamePreviewVolume"));
+	assert(hasKey("SystemParam", "HomeScreenStyle") && hasKey("SystemParam", "GameBootAnimation"));
 	assert(LauncherSettingKeys("Debugger").empty());
 	puts("Switch launcher: library identity, paging, labels, slider bounds and supported settings passed");
 	return 0;

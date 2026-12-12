@@ -285,6 +285,115 @@ static void CheckSwitchOperationMode() {
 		g_RestartRequested = true;
 	}
 }
+
+struct SwitchMotionState {
+	bool active = false;
+	HidNpadIdType npadId = HidNpadIdType_Handheld;
+	HidNpadStyleTag style = (HidNpadStyleTag)0;
+	HidSixAxisSensorHandle handles[2]{};
+	int handleCount = 0;
+	u64 lastSamplingNumber = 0;
+	double timestamp = 0.0;
+};
+static SwitchMotionState g_switchMotion;
+
+static void StopSwitchMotion() {
+	if (!g_switchMotion.active) {
+		return;
+	}
+	for (int i = 0; i < g_switchMotion.handleCount; ++i) {
+		hidStopSixAxisSensor(g_switchMotion.handles[i]);
+	}
+	g_switchMotion = {};
+}
+
+static void PollSwitchMotion() {
+	if (!g_Config.bTiltInputEnabled || g_Config.iTiltInputType == 0) {
+		StopSwitchMotion();
+		return;
+	}
+
+	// Pick the active controller's six-axis sensor (handheld first, then Player 1).
+	HidNpadIdType wantedId = HidNpadIdType_Handheld;
+	HidNpadStyleTag wantedStyle = (HidNpadStyleTag)0;
+	int wantedCount = 1;
+	if (hidGetNpadStyleSet(HidNpadIdType_Handheld) & HidNpadStyleTag_NpadHandheld) {
+		wantedId = HidNpadIdType_Handheld;
+		wantedStyle = HidNpadStyleTag_NpadHandheld;
+	} else {
+		const u32 p1 = hidGetNpadStyleSet(HidNpadIdType_No1);
+		wantedId = HidNpadIdType_No1;
+		if (p1 & HidNpadStyleTag_NpadFullKey) {
+			wantedStyle = HidNpadStyleTag_NpadFullKey;
+		} else if (p1 & HidNpadStyleTag_NpadJoyDual) {
+			wantedStyle = HidNpadStyleTag_NpadJoyDual;
+			wantedCount = 2;
+		} else if (p1 & HidNpadStyleTag_NpadJoyRight) {
+			wantedStyle = HidNpadStyleTag_NpadJoyRight;
+		} else if (p1 & HidNpadStyleTag_NpadJoyLeft) {
+			wantedStyle = HidNpadStyleTag_NpadJoyLeft;
+		}
+	}
+
+	if (wantedStyle == (HidNpadStyleTag)0) {
+		StopSwitchMotion();
+		return;
+	}
+
+	if (!g_switchMotion.active || g_switchMotion.npadId != wantedId || g_switchMotion.style != wantedStyle) {
+		StopSwitchMotion();
+		if (R_FAILED(hidGetSixAxisSensorHandles(g_switchMotion.handles, wantedCount, wantedId, wantedStyle))) {
+			return;
+		}
+		for (int i = 0; i < wantedCount; ++i) {
+			hidStartSixAxisSensor(g_switchMotion.handles[i]);
+		}
+		g_switchMotion.active = true;
+		g_switchMotion.npadId = wantedId;
+		g_switchMotion.style = wantedStyle;
+		g_switchMotion.handleCount = wantedCount;
+		g_switchMotion.lastSamplingNumber = 0;
+		g_switchMotion.timestamp = 0.0;
+	}
+
+	// For Joy-Con Dual, prefer the right Joy-Con (handle 1) when connected, falling back to left (handle 0).
+	HidSixAxisSensorState states[16]{};
+	size_t count = 0;
+	if (g_switchMotion.handleCount == 2) {
+		count = hidGetSixAxisSensorStates(g_switchMotion.handles[1], states, ARRAY_SIZE(states));
+		if (count == 0 || !(states[0].attributes & HidSixAxisSensorAttribute_IsConnected)) {
+			count = hidGetSixAxisSensorStates(g_switchMotion.handles[0], states, ARRAY_SIZE(states));
+		}
+	} else {
+		count = hidGetSixAxisSensorStates(g_switchMotion.handles[0], states, ARRAY_SIZE(states));
+	}
+	if (count == 0) {
+		return;
+	}
+
+	// Horizon returns states newest-first; feed oldest-first for monotonic gyro integration.
+	constexpr float kGravity = 9.80665f;
+	constexpr float kTwoPi = 6.28318530717958647692f;
+	for (size_t idx = count; idx-- > 0; ) {
+		const HidSixAxisSensorState &s = states[idx];
+		if (!(s.attributes & HidSixAxisSensorAttribute_IsConnected)) {
+			continue;
+		}
+		if (g_switchMotion.lastSamplingNumber != 0 && s.sampling_number <= g_switchMotion.lastSamplingNumber) {
+			continue;
+		}
+		g_switchMotion.lastSamplingNumber = s.sampling_number;
+
+		// Switch landscape (+X right, +Y up, +Z out, gravity negative) -> Android portrait frame expected by NativeAccelerometer/Gyroscope.
+		NativeAccelerometer(-s.acceleration.y * kGravity, s.acceleration.x * kGravity, -s.acceleration.z * kGravity);
+		double dt = (double)s.delta_time * 1e-9;
+		if (dt <= 0.0 || dt > 0.1) {
+			dt = 0.005;
+		}
+		g_switchMotion.timestamp += dt;
+		NativeGyroscope(s.angular_velocity.y * kTwoPi, -s.angular_velocity.x * kTwoPi, s.angular_velocity.z * kTwoPi, g_switchMotion.timestamp);
+	}
+}
 #endif
 
 static int g_DesktopWidth = 0;
@@ -1663,7 +1772,11 @@ bool System_GetPropertyBool(SystemProperty prop) {
 	case SYSPROP_CAN_JIT:
 		return true;
 	case SYSPROP_SUPPORTS_OPEN_FILE_IN_EDITOR:
+#if PPSSPP_PLATFORM(SWITCH)
+		return false;
+#else
 		return true;  // FileUtil.cpp: OpenFileInEditor
+#endif
 #ifndef HTTPS_NOT_AVAILABLE
 	case SYSPROP_SUPPORTS_HTTPS:
 		// On Linux this also depends on whether libcurl could be loaded.
@@ -1679,7 +1792,13 @@ case SYSPROP_HAS_FILE_BROWSER:
 		return pfd::settings::available();
 #endif
 	case SYSPROP_HAS_ACCELEROMETER:
-#if defined(MOBILE_DEVICE)
+#if defined(MOBILE_DEVICE) || PPSSPP_PLATFORM(SWITCH)
+		return true;
+#else
+		return false;
+#endif
+	case SYSPROP_HAS_GYRO:
+#if PPSSPP_PLATFORM(SWITCH)
 		return true;
 #else
 		return false;
@@ -3071,9 +3190,13 @@ int main(int argc, char *argv[]) {
 		while (true) {
 #if PPSSPP_PLATFORM(SWITCH)
 			CheckSwitchOperationMode();
+			PollSwitchMotion();
+			const int waitMs = (g_Config.bTiltInputEnabled && g_Config.iTiltInputType != 0) ? 8 : 100;
+#else
+			const int waitMs = 100;
 #endif
 			SDL_Event event;
-			if (SDL_WaitEventTimeout(&event, 100)) {
+			if (SDL_WaitEventTimeout(&event, waitMs)) {
 				do {
 					ProcessSDLEvent(window, event, &inputTracker);
 
@@ -3112,6 +3235,7 @@ int main(int argc, char *argv[]) {
 		while (true) {
 #if PPSSPP_PLATFORM(SWITCH)
 			CheckSwitchOperationMode();
+			PollSwitchMotion();
 #endif
 			// OpenGL mode uses this.
 			{
@@ -3160,6 +3284,9 @@ int main(int argc, char *argv[]) {
 	SDL_DestroySemaphore(battery_poll_thread_sema);
 #endif
 
+#if PPSSPP_PLATFORM(SWITCH)
+	StopSwitchMotion();
+#endif
 	delete joystick;
 
 	// Destroys Draw, which is used in NativeShutdown to shutdown.

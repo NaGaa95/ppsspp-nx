@@ -368,15 +368,20 @@ private:
 // takes a moment, too long for the UI thread or the audio lock.
 class PMFAudioDecodeTask : public Task {
 public:
-	PMFAudioDecodeTask(std::string &&pmf, int generation) : pmf_(std::move(pmf)), generation_(generation) {}
+	PMFAudioDecodeTask(std::shared_ptr<BackgroundAudio::PMFDecodeTarget> target, std::string &&pmf, int generation)
+		: target_(std::move(target)), pmf_(std::move(pmf)), generation_(generation) {}
 	TaskType Type() const override { return TaskType::CPU_COMPUTE; }
 	TaskPriority Priority() const override { return TaskPriority::NORMAL; }
 	void Run() override {
 		std::vector<int16_t> pcm = pmf_decode_audio((const uint8_t *)pmf_.data(), pmf_.size());
-		g_BackgroundAudio.OnPMFAudioDecoded(generation_, std::move(pcm));
+		std::lock_guard<std::mutex> lock(target_->lock);
+		if (target_->audio) {
+			target_->audio->OnPMFAudioDecoded(generation_, std::move(pcm));
+		}
 	}
 
 private:
+	std::shared_ptr<BackgroundAudio::PMFDecodeTarget> target_;
 	std::string pmf_;
 	int generation_;
 };
@@ -384,11 +389,16 @@ private:
 BackgroundAudio g_BackgroundAudio;
 
 BackgroundAudio::BackgroundAudio() {
+	pmfTarget_ = std::make_shared<PMFDecodeTarget>(this);
 	buffer_ = new int[BUFSIZE]();
 	sndLoadPending_.store(false);
 }
 
 BackgroundAudio::~BackgroundAudio() {
+	{
+		std::lock_guard<std::mutex> lock(pmfTarget_->lock);
+		pmfTarget_->audio = nullptr;
+	}
 	delete sndReader_;
 	delete[] buffer_;
 }
@@ -535,7 +545,7 @@ void BackgroundAudio::Update() {
 	sndLoadPending_ = false;
 	if (!pmf.empty() && pmf_has_audio((const uint8_t *)pmf.data(), pmf.size())) {
 		pmfDecodePending_ = true;
-		g_threadManager.EnqueueTask(new PMFAudioDecodeTask(std::move(pmf), loadGeneration_));
+		g_threadManager.EnqueueTask(new PMFAudioDecodeTask(pmfTarget_, std::move(pmf), loadGeneration_));
 	}
 }
 
