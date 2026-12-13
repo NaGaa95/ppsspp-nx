@@ -65,6 +65,7 @@ struct GameInfoMetadata {
 	std::string title, id;
 	GameRegion region = GameRegion::UNKNOWN;
 	bool hasConfig = false;
+	bool ps1 = false;
 };
 
 struct GameInfoTex {
@@ -120,6 +121,7 @@ public:
 
 	std::string GetTitle();
 	bool TryGetMetadata(GameInfoMetadata *metadata);
+	bool IsPS1NoLock() const;
 	std::string GetDBTitle();  // Falls back to GetTitle if not in the DB.
 
 	void SetTitle(const std::string &newTitle);

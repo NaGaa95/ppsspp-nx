@@ -78,6 +78,7 @@ public:
 	float GetCurrentInstallProgressPercentage() const {
 		return installProgress_;
 	}
+	float DownloadProgress() const;
 	void ResetInstallError();
 	// Translated, empty if the last install didn't fail.
 	std::string GetInstallError() const;

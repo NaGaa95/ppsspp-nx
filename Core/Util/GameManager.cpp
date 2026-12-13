@@ -110,6 +110,10 @@ bool GameManager::CancelDownload() {
 	return true;
 }
 
+float GameManager::DownloadProgress() const {
+	return curDownload_ ? curDownload_->Progress() : 0.0f;
+}
+
 float GameManager::DownloadSpeedKBps() {
 	if (curDownload_)
 		return curDownload_->SpeedKBps();

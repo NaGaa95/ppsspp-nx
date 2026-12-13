@@ -96,13 +96,19 @@ int main() {
 					assert(grid.cells.size() == wide.size() && grid.cells.back().row == grid.rowCount - 1);
 					for (size_t i = 0; i < grid.cells.size(); ++i) {
 						const LibraryCell &cell = grid.cells[i];
-						assert(cell.width > 0 && cell.height == grid.cells[0].height);
-						assert(cell.x >= 40 && cell.x + cell.width <= 1240.5f);
+						assert(cell.width > 0 && cell.height > 0);
+						assert(cell.x >= 39.5f && cell.x + cell.width <= 1240.5f);
 						assert(cell.y >= 84 && cell.y + cell.height + title <= 672);
 						if (!i) {
 							continue;
 						}
 						const LibraryCell &previous = grid.cells[i - 1];
+						if (wide[i] != wide[i - 1]) {
+							// Box art and wide icons are never on the same page.
+							assert(cell.row % rows == 0 && cell.row > previous.row);
+							continue;
+						}
+						assert(cell.width == previous.width && cell.height == previous.height);
 						if (previous.row == cell.row) {
 							assert(cell.x - previous.x - previous.width >= 24);
 						} else {
@@ -160,8 +166,8 @@ int main() {
 	assert(std::abs(SliderValue(.369f, .02f, .98f, .01f) - .37f) < .0001f);
 
 	// Every setting is on one page, and every page can be reached from the settings menu.
-	std::vector<std::string_view> sections{"General", "CPU", "Graphics", "Sound", "SystemParam", "Network"};
-	const std::set<std::string_view> otherPages{"DisplayLayout", "Shaders", "Firmware"};
+	std::vector<std::string_view> sections{"CPU", "Graphics", "Sound", "SystemParam", "Network"};
+	const std::set<std::string_view> otherPages{"DisplayLayout", "Shaders", "Firmware", "RemoteDiscs"};
 	std::set<std::string_view> seen;
 	for (size_t i = 0; i < sections.size(); ++i) {
 		const auto &keys = LauncherSettingKeys(sections[i]);
@@ -181,7 +187,8 @@ int main() {
 			assert(key != "EnableUPnP" && key != "ReportAccurateFreeStorageSpace");
 		}
 	}
-	assert(LauncherSettingKeys("Graphics")[1] == "InternalResolution");
+	assert(LauncherSettingKeys("Graphics")[1] == "InternalResolution" && LauncherSettingKeys("Graphics")[2] == "VerticalSync");
+	assert(LauncherSettingKeys("Sound")[0] == "SwitchAudioBackend");
 	for (auto key : {"ForceLagSync2", "CacheFullIsoInRam", "LimitFrameRateTo30", "UISound", "UIVolume", "UISoundTheme", "GamePreviewVolume",
 					 "HomeScreenStyle", "GameBootAnimation", "LLEUtilityDialogs"}) {
 		assert(seen.count(key));

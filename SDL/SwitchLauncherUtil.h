@@ -95,8 +95,8 @@ struct LibraryGrid {
 	int rowCount = 0;
 };
 
-// Every card of the grid has the same height, so wide icons and box art line up. `columns` wide icons fit
-// side by side. Box art is narrower, so more of it does.
+// `columns` wide icons fit side by side. Box art is narrower, so more of it does. The two never share a page:
+// where the shape changes, a new page starts.
 inline LibraryGrid LayoutLibraryGrid(const std::vector<bool> &wide, int columns, int rows, float titleHeight) {
 	constexpr float left = 40, top = 84, areaWidth = 1200, areaHeight = 588, columnGap = 24, rowGap = 14;
 	const int count = (int)wide.size();
@@ -104,41 +104,29 @@ inline LibraryGrid LayoutLibraryGrid(const std::vector<bool> &wide, int columns,
 	if (!count || columns <= 0 || rows <= 0) {
 		return grid;
 	}
-	const bool anyWide = std::find(wide.begin(), wide.end(), true) != wide.end();
-	float height = (areaHeight - (rows - 1) * rowGap) / rows - titleHeight;
-	if (anyWide) {
-		height = std::min(height, (areaWidth - (columns - 1) * columnGap) / columns * ICON_ASPECT);
-	}
-	height = std::floor(height);
-	const float iconWidth = std::floor(height / ICON_ASPECT), coverWidth = std::floor(height * 2 / 3);
-	const float rowWidth = anyWide ? columns * iconWidth + (columns - 1) * columnGap : areaWidth;
-	const float rowLeft = left + (areaWidth - rowWidth) / 2;
-	float spread = 0;
-	for (int first = 0; first < count; ++grid.rowCount) {
-		int last = first;
-		float used = 0;
-		for (; last < count; ++last) {
-			const float next = used + (last > first ? columnGap : 0) + (wide[last] ? iconWidth : coverWidth);
-			if (last > first && next > rowWidth) {
-				break;
-			}
-			used = next;
+	for (int begin = 0; begin < count;) {
+		const bool icons = wide[begin];
+		const int end = (int)(std::find(wide.begin() + begin, wide.end(), !icons) - wide.begin());
+		float height = (areaHeight - (rows - 1) * rowGap) / rows - titleHeight;
+		if (icons) {
+			height = std::min(height, (areaWidth - (columns - 1) * columnGap) / columns * ICON_ASPECT);
 		}
-		// Spread what is left over a full row between its cards, unless that would pull them apart.
-		// The last row keeps the spacing of the one above.
-		const float room = last - first > 1 ? (rowWidth - used) / (last - first - 1) : 0;
-		spread = last == count ? std::min(spread, room) : room <= 14 ? room : 0;
-		float x = rowLeft;
-		for (; first < last; ++first) {
-			const float width = wide[first] ? iconWidth : coverWidth;
-			grid.cells.push_back({grid.rowCount, x, 0, width, height});
-			x += width + columnGap + spread;
+		height = std::floor(height);
+		const float width = std::floor(icons ? height / ICON_ASPECT : height * 2 / 3);
+		const int perRow = icons ? columns : std::max(1, (int)((areaWidth + columnGap) / (width + columnGap)));
+		// What is left over a full row goes between its cards, unless that would pull them apart.
+		const float room = perRow > 1 ? (areaWidth - perRow * (width + columnGap) + columnGap) / (perRow - 1) : 0;
+		const float gap = columnGap + (room <= 14 ? room : 0);
+		const float x = left + (areaWidth - perRow * (width + gap) + gap) / 2;
+		const float pitch = height + titleHeight + rowGap;
+		const int firstRow = (grid.rowCount + rows - 1) / rows * rows, rowCount = (end - begin + perRow - 1) / perRow;
+		const float y = top + (areaHeight + rowGap - rows * pitch) / 2;
+		for (int i = 0; i < end - begin; ++i) {
+			const int row = i / perRow;
+			grid.cells.push_back({firstRow + row, x + i % perRow * (width + gap), y + row % rows * pitch, width, height});
 		}
-	}
-	const float pitch = height + titleHeight + rowGap;
-	const float y = top + (areaHeight + rowGap - std::min(rows, grid.rowCount) * pitch) / 2;
-	for (LibraryCell &cell : grid.cells) {
-		cell.y = y + cell.row % rows * pitch;
+		grid.rowCount = firstRow + rowCount;
+		begin = end;
 	}
 	return grid;
 }
@@ -213,22 +201,21 @@ inline float SliderValue(float value, float minimum, float maximum, float step) 
 // A key starting with '>' opens that page.
 inline const std::vector<std::string_view> &LauncherSettingKeys(std::string_view section) {
 	static const std::map<std::string_view, std::vector<std::string_view>> pages{
-		{"General",
-		 {"AutoLoadSaveState", "RewindSnapshotInterval", "ConfirmLoadState", "SaveStateSlotCount", "EnableStateUndo", "EnableCheats",
-		  "EnablePlugins"}},
-		{"CPU", {"CPUSpeed", ">Speed", "IOTimingMethod", "ForceLagSync2", "CacheFullIsoInRam", "CPUCore"}},
+		{"CPU",
+		 {"CPUSpeed", ">Speed", "EnableCheats", "AutoLoadSaveState", "ConfirmLoadState", "SaveStateSlotCount", "EnableStateUndo",
+		  "RewindSnapshotInterval", "EnablePlugins", "CacheFullIsoInRam", "IOTimingMethod", "ForceLagSync2", "CPUCore"}},
 		{"Speed", {"AltSpeedPercent", "AltSpeedPercent2", "AnalogAltSpeedPercent"}},
 		{"Graphics",
-		 {"GraphicsBackend", "InternalResolution", ">DisplayLayout", ">Shaders", "FrameSkip", "AutoFrameSkip", "LimitFrameRateTo30",
-		  "TextureFiltering", "AnisotropyLevel", "MultiSampleLevel", "ReplaceTextures", ">Textures", ">Performance", ">GraphicsAdvanced"}},
+		 {"GraphicsBackend", "InternalResolution", "VerticalSync", ">DisplayLayout", "FrameSkip", "AutoFrameSkip", "LimitFrameRateTo30",
+		  "TextureFiltering", "AnisotropyLevel", "MultiSampleLevel", ">Textures", ">GraphicsAdvanced"}},
 		{"GraphicsAdvanced",
-		 {"VerticalSync", "LowLatencyPresent", "InflightFrames", "RenderDuplicateFrames", "Smart2DTexFiltering",
-		  "ReplacementTextureLoadSpeed"}},
+		 {">Performance", ">Shaders", "ReplaceTextures", "ReplacementTextureLoadSpeed", "Smart2DTexFiltering", "RenderDuplicateFrames",
+		  "LowLatencyPresent", "InflightFrames"}},
 		{"Textures", {"TexScalingLevel", "TexScalingType", "TexDeposterize"}},
 		{"Performance", {"SkipBufferEffects", "SkipGPUReadbackMode", "BloomHack", "DepthRasterMode"}},
 		{"Sound",
-		 {"Enable", "GameVolume", "SwitchAudioBuffer", "UISound", "UIVolume", "UISoundTheme", "GamePreviewVolume", ">SoundAdvanced"}},
-		{"SoundAdvanced", {"SwitchAudioBackend", "AudioSyncMode", "FillAudioGaps", "ReverbRelativeVolume", "AltSpeedRelativeVolume"}},
+		 {"SwitchAudioBackend", "Enable", "GameVolume", "SwitchAudioBuffer", "AudioSyncMode", "FillAudioGaps", "ReverbRelativeVolume",
+		  "AltSpeedRelativeVolume", "UISound", "UIVolume", "UISoundTheme", "GamePreviewVolume"}},
 		{"SystemParam",
 		 {">Firmware", "GameLanguage", "NickName", "ButtonPreference", "PSPModel", "HomeScreenStyle", "GameBootAnimation",
 		  ">SystemParamAdvanced"}},
@@ -238,7 +225,8 @@ inline const std::vector<std::string_view> &LauncherSettingKeys(std::string_view
 		  "EmulateMediaEngine",
 #endif
 		 }},
-		{"Network", {"EnableWlan", "proAdhocServer", "EnableAdhocServer", "InfrastructureUsername", ">NetworkAdvanced"}},
+		{"Network",
+		 {"EnableWlan", "proAdhocServer", "EnableAdhocServer", "InfrastructureUsername", ">RemoteDiscs", ">NetworkAdvanced"}},
 		{"NetworkAdvanced",
 		 {"AdhocServerRelayMode", "AdhocUseUdp", "AdhocRelayModeEnetPdpReliable", "InfrastructureAutoDNS", "PrimaryDNSServer"}},
 	};

@@ -271,6 +271,14 @@ static bool DefaultUISound() {
 #endif
 }
 
+static bool DefaultGameBootAnimation() {
+#if PPSSPP_PLATFORM(SWITCH)
+	return true;
+#else
+	return false;
+#endif
+}
+
 static float DefaultAnalogDeadzone() {
 #if PPSSPP_PLATFORM(SWITCH)
 	return 0.10f;
@@ -408,7 +416,7 @@ static constexpr ConfigSetting generalSettings[] = {
 		.Label(I18NCat::AUDIO, "UI sound theme").Choices(uiSoundStyleNames),
 	ConfigSetting("HomeScreenStyle", SETTING(g_Config, iHomeScreenStyle), (int)HomeScreenStyle::FIRMWARE, CfgFlag::DEFAULT)
 		.Label(I18NCat::SYSTEM, "HOME button screen").Choices(homeScreenStyleNames),
-	ConfigSetting("GameBootAnimation", SETTING(g_Config, bGameBootAnimation), false, CfgFlag::DEFAULT)
+	ConfigSetting("GameBootAnimation", SETTING(g_Config, bGameBootAnimation), &DefaultGameBootAnimation, CfgFlag::DEFAULT)
 		.Label(I18NCat::SYSTEM, "Play game launch animation like the PSP"),
 
 	ConfigSetting("DisableHTTPS", SETTING(g_Config, bDisableHTTPS), false, CfgFlag::DONT_SAVE),
@@ -1804,6 +1812,19 @@ float Config::GetDefaultValueFloat(const float *configSetting) {
 		return *(const float *)ref->setting->GetVoidPtr(defaults.get());
 	}
 	return ref->setting->GetDefaultFloat();
+}
+
+bool Config::GetDefaultValueBool(const bool *configSetting) {
+	const ConfigSettingRef *ref = FindSetting(configSetting);
+	if (!ref) {
+		return false;
+	}
+	if (ref->block->CanResetToDefault()) {
+		std::unique_ptr<ConfigBlock> defaults = ref->block->NewDefault(ref->section);
+		_dbg_assert_(ref->setting->type_ == ConfigSetting::Type::TYPE_BOOL);
+		return *(const bool *)ref->setting->GetVoidPtr(defaults.get());
+	}
+	return ref->setting->GetDefaultBool();
 }
 
 bool Config::RestoreSettingToDefault(void *ptr) {

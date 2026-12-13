@@ -243,6 +243,10 @@ struct ConfigSetting {
 	bool SaveSetting() const { return !(flags_ & CfgFlag::DONT_SAVE); }
 	bool Report() const { return flags_ & CfgFlag::REPORT; }
 
+	bool GetDefaultBool() const {
+		_dbg_assert_(type_ == Type::TYPE_BOOL);
+		return defaultCallback_.b ? defaultCallback_.b() : default_.b;
+	}
 	int GetDefaultInt() const {
 		_dbg_assert_(type_ == Type::TYPE_INT);
 		return defaultCallback_.i ? defaultCallback_.i() : default_.i;

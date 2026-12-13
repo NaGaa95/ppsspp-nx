@@ -419,6 +419,14 @@ void SetDefaultKeyMap(DefaultMaps dmap, bool replace) {
 		break;
 	case DEFAULT_MAPPING_PAD:
 		SetDefaultKeyMap(DEVICE_ID_PAD_0, defaultPadMap, ARRAY_SIZE(defaultPadMap), replace);
+#if PPSSPP_PLATFORM(SWITCH)
+		{
+			// Plus and Minus together.
+			MultiInputMapping home(InputMapping(DEVICE_ID_PAD_0, NKCODE_BUTTON_10));
+			home.mappings.push_back(InputMapping(DEVICE_ID_PAD_0, NKCODE_BUTTON_9));
+			SetInputMapping(CTRL_HOME, home, replace);
+		}
+#endif
 		break;
 	case DEFAULT_MAPPING_ANDROID_PAD:
 		SetDefaultKeyMap(DEVICE_ID_PAD_0, defaultPadMapAndroid, ARRAY_SIZE(defaultPadMapAndroid), replace);

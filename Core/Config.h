@@ -903,6 +903,7 @@ public:
 	static const std::vector<ConfigSettingRef> &GetSettings();
 	static int GetDefaultValueInt(const int *configSetting);
 	static float GetDefaultValueFloat(const float *configSetting);
+	static bool GetDefaultValueBool(const bool *configSetting);
 	// Sets the setting that ptr points to back to its default. Returns true if that changed it.
 	static bool RestoreSettingToDefault(void *ptr);
 

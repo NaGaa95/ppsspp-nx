@@ -55,6 +55,7 @@ struct LauncherProbe {
 	IniFile ini_;
 	Section *appearance_;
 	// THEMES
+	enum { VIEW_RECENT, VIEW_ALL, VIEW_FAVORITES, VIEW_STORE };
 	Theme theme_ = Theme::WAVES;
 	bool animations_ = true, titles_ = true, showRegions_ = true, updateAtBoot_ = true, badges_ = true, playGamePreview_ = true;
 	// COLUMN_DEFAULT

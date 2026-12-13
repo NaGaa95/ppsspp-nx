@@ -457,7 +457,14 @@ bool GameInfo::TryGetMetadata(GameInfoMetadata *metadata) {
 	metadata->id = id;
 	metadata->region = region;
 	metadata->hasConfig = hasConfig;
+	metadata->ps1 = IsPS1NoLock();
 	return true;
+}
+
+bool GameInfo::IsPS1NoLock() const {
+	// For the folder of an EBOOT, only PARAM.SFO tells.
+	return fileType == IdentifiedFileType::PSP_PS1_PBP || fileType == IdentifiedFileType::PSX_ISO ||
+		   paramSFO.GetValueString("CATEGORY") == "ME";
 }
 
 std::string GameInfo::GetDBTitle() {
