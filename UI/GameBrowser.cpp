@@ -317,7 +317,13 @@ bool GameBrowser::HasSpecialFiles(std::vector<Path> &filenames) {
 	}
 #if PPSSPP_PLATFORM(SWITCH)
 	if (path_.GetPath().ToString() == "!LIBRARY") {
-		filenames = SwitchLibrary::GetGames();
+		filenames.clear();
+		for (const Path &path : SwitchLibrary::GetGames()) {
+			if ((browseFlags_ & BrowseFlags::UMDS_ONLY) && !IsUmdPath(path, File::IsDirectory(path))) {
+				continue;
+			}
+			filenames.push_back(path);
+		}
 		libraryGeneration_ = SwitchLibrary::Generation();
 		return true;
 	}

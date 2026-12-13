@@ -608,6 +608,7 @@ private:
 	int ArtworkPicker(const std::vector<SteamGridDBArtwork> &artwork, bool background, bool icons = false, UiText gameName = {});
 	void DownloadArtwork(Entry &entry, bool background);
 	void ImportCover(Entry &entry);
+	void LaunchXMB();
 	void LaunchFile(const Path &path);
 	void Store();
 	void RemoteDiscs();
@@ -683,6 +684,8 @@ private:
 	bool updateAvailable_ = false;
 	bool showRegions_ = true;
 	std::array<SDL_FRect, 3> tabRects_{};
+	SDL_FRect xmbRect_{};
+	Path xmbPath_;
 	AppletOperationMode operationMode_ = AppletOperationMode_Handheld;
 	bool classic_ = false;
 	bool animations_ = true;
@@ -1123,16 +1126,18 @@ void Launcher::RemoteDiscs() {
 }
 
 void Launcher::LoadAtlasArt() {
-	Image image;
-	if (!RasterizeSVGImage("ui_images/images.svg", "I_LOGO", fontScale_, &image)) {
-		ERROR_LOG(Log::System, "Could not load the PPSSPP logo");
-		return;
-	}
-	SDL_Texture *texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, image.width(), image.height());
-	if (texture) {
-		SDL_UpdateTexture(texture, nullptr, image.data(), image.width() * 4);
-		SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
-		atlasArt_["I_LOGO"] = texture;
+	for (const char *id : {"I_LOGO", "I_XMB"}) {
+		Image image;
+		if (!RasterizeSVGImage("ui_images/images.svg", id, fontScale_, &image)) {
+			ERROR_LOG(Log::System, "Could not load %s", id);
+			continue;
+		}
+		SDL_Texture *texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, image.width(), image.height());
+		if (texture) {
+			SDL_UpdateTexture(texture, nullptr, image.data(), image.width() * 4);
+			SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+			atlasArt_[id] = texture;
+		}
 	}
 }
 
@@ -1500,6 +1505,16 @@ void Launcher::AchievementBrowser(Entry *entry) {
 	Achievements::UnloadGame();
 }
 
+void Launcher::LaunchXMB() {
+	xmbPath_ = GetVSHBootPath();
+	if (xmbPath_.empty()) {
+		Message("PSP XMB", "Install a PSP firmware update (any official version) to launch the PSP XMB.");
+		FirmwareSettings();
+		return;
+	}
+	LaunchFile(xmbPath_);
+}
+
 void Launcher::LaunchFile(const Path &path) {
 	const std::string extension = Lower(path.GetFileExtension());
 	if (extension == ".zip" || extension == ".7z" || extension == ".pkg") {
@@ -1566,7 +1581,31 @@ void Launcher::LaunchFile(const Path &path) {
 		Busy(
 			"Installing PSP firmware",
 			[&](const auto &) { ok = InstallFirmware(updater, GetSysDirectory(DIRECTORY_NAND), options, &stats, &error); }, false);
-		Message(ok ? "Firmware installed" : "Firmware installation failed", ok ? stats.firmwareVersion : error);
+		if (!ok) {
+			Message("Firmware installation failed", error);
+			return;
+		}
+		g_BackgroundAudio.SFX().ReloadSamples();
+		LoadLibrary();
+		if (xmbPath_.empty()) {
+			Message("Firmware installed", stats.firmwareVersion);
+		} else if (Ask("Firmware installed", stats.firmwareVersion + "\n\n" + std::string(Tr("Launch the PSP XMB now?")))) {
+			LaunchXMB();
+		}
+		return;
+	}
+	if (equalsNoCase(path.GetFilename(), "vshmain.prx")) {
+		InstalledFirmwareInfo fw;
+		ReadInstalledFirmwareInfo(GetSysDirectory(DIRECTORY_NAND), &fw, false);
+		if (!InstalledFirmwareFitsModel(fw, g_Config.iPSPModel)) {
+			const std::string detail = StringFromFormat(
+				Tr("Firmware %s was installed for a different PSP model. The XMB may not work until you install it again.").data(),
+				fw.version.c_str());
+			if (!Ask("Launch PSP XMB anyway?", detail)) {
+				return;
+			}
+		}
+		result_ = {Action::Launch, path.ToString()};
 		return;
 	}
 	if (entry.info->fileType == IdentifiedFileType::PSP_UMD_VIDEO_ISO || entry.info->fileType == IdentifiedFileType::PSP_ISO) {
@@ -1953,6 +1992,9 @@ void Launcher::Flag(GameRegion region, float x, float y) {
 		for (int i = 0; i < 12; ++i) {
 			Fill(x + 17 + std::cos(i * 6.2831853f / 12) * 8, y + 11 + std::sin(i * 6.2831853f / 12) * 8, 2, 2, {255, 213, 48, 255});
 		}
+	} else if (region == GameRegion::VSH) {
+		Fill(x, y, 36, 24, {28, 86, 134, 255});
+		Center(x + 18, y + 3, "XMB", 14);
 	} else {
 		Fill(x, y, 36, 24, {45, 55, 75, 255});
 		const char *code = region == GameRegion::KOREA		? "KR"
@@ -2406,10 +2448,18 @@ bool Launcher::Frame() {
 }
 
 void Launcher::LoadLibrary() {
+	xmbPath_ = GetVSHBootPath();
 	auto paths = SwitchLibrary::GetGames();
+	if (!xmbPath_.empty()) {
+		paths.push_back(xmbPath_);
+	}
 	for (const std::string &recent : g_recentFiles.GetRecentFiles()) {
 		if (!recent.empty()) {
-			paths.emplace_back(recent);
+			const Path recentPath(recent);
+			if (equalsNoCase(recentPath.GetFilename(), "vshmain.prx") && !File::Exists(recentPath)) {
+				continue;
+			}
+			paths.push_back(recentPath);
 		}
 	}
 	std::unordered_map<std::string, size_t> identities;
@@ -2451,7 +2501,11 @@ void Launcher::LoadLibrary() {
 		game.path = path;
 		game.identity = identity;
 		game.key = ArtKey(path);
-		game.title = path.GetFilename();
+		const std::string vshTitle = GetVSHTitle(path);
+		game.title = vshTitle.empty() ? path.GetFilename() : vshTitle;
+		if (!vshTitle.empty()) {
+			game.region = GameRegion::VSH;
+		}
 		game.info = g_gameInfoCache->TryGetInfo(path, GameInfoFlags::PARAM_SFO, nullptr, TaskPriority::LOW);
 		ini_.GetOrCreateSection("Aliases")->Get(game.key, &game.title);
 		games_.push_back(std::move(game));
@@ -2843,7 +2897,22 @@ void Launcher::RenderLibrary() {
 		SDL_SetRenderClipRect(renderer_, nullptr);
 		x += w + 32;
 	}
+	const bool xmbReady = !xmbPath_.empty();
+	const float xmbLabelWidth = TextWidth("XMB", 22);
+	const float xmbWidth = 28 + 8 + xmbLabelWidth + 24;
+	xmbRect_ = {WIDTH - 82 - 12 - xmbWidth, 22, xmbWidth, 48};
 	if (headerFocus_ && headerSelection_ == 3) {
+		Panel(xmbRect_.x, xmbRect_.y, xmbRect_.w, xmbRect_.h, true);
+	}
+	const SDL_Color xmbColor = (headerFocus_ && headerSelection_ == 3) || xmbReady ? palette_.text : palette_.dim;
+	const auto xmbIcon = atlasArt_.find("I_XMB");
+	if (xmbIcon != atlasArt_.end()) {
+		SDL_SetTextureColorMod(xmbIcon->second, xmbColor.r, xmbColor.g, xmbColor.b);
+		SDL_SetTextureAlphaMod(xmbIcon->second, xmbColor.a);
+		ImageFit(xmbIcon->second, {xmbRect_.x + 12, xmbRect_.y + 10, 28, 28}, false);
+	}
+	Text(xmbRect_.x + 48, xmbRect_.y + 11, "XMB", 22, xmbColor);
+	if (headerFocus_ && headerSelection_ == 4) {
 		Panel(WIDTH - 82, 22, 54, 48, true);
 	}
 	Icon(3, WIDTH - 55, 46, 28, palette_.text);
@@ -4832,7 +4901,7 @@ void Launcher::FirmwareSettings() {
 					 Message("XMB unavailable", "Install a supported PSP firmware to launch the PSP XMB.");
 					 return;
 				 }
-				 result_ = {Action::Launch, (root / "flash0/vsh/module/vshmain.prx").ToString()};
+				 LaunchXMB();
 			 }},
 			{"Install PSP firmware update", ">",
 			 [&](int) {
@@ -4858,6 +4927,7 @@ void Launcher::FirmwareSettings() {
 						 ok ? stats.firmwareVersion + "\n" + StringFromFormat(Tr("%d files").data(), stats.written) : error);
 				 if (ok) {
 					 g_BackgroundAudio.SFX().ReloadSamples();
+					 LoadLibrary();
 				 }
 				 scan();
 			 }},
@@ -4892,6 +4962,7 @@ void Launcher::FirmwareSettings() {
 					 Message("Could not uninstall firmware", error);
 				 } else {
 					 g_BackgroundAudio.SFX().ReloadSamples();
+					 LoadLibrary();
 				 }
 				 scan();
 			 }},
@@ -5624,8 +5695,9 @@ void Launcher::CoverSettings(Entry &entry) {
 }
 
 void Launcher::GameMenu(Entry &entry) {
+	const bool isVsh = equalsNoCase(entry.path.GetFilename(), "vshmain.prx");
 	bool deleted = false;
-	RowPage page{&entry, 6, "General", "Manage game", "Game menu"};
+	RowPage page{&entry, isVsh ? 5 : 6, "General", isVsh ? "Manage XMB" : "Manage game", isVsh ? "PSP XMB" : "Game menu"};
 	page.hints = "A  Select        B  Back";
 	page.horizontalChanges = false;
 	page.close = [&] { return deleted; };
@@ -5635,71 +5707,79 @@ void Launcher::GameMenu(Entry &entry) {
 			std::vector<Row> rows{
 				{"Launch", ">", [&](int) { LaunchFile(entry.path); }},
 				{"Game settings", ">", [&](int) { PerGameSettings(entry); }},
-				{"Rename game", ">",
-				 [&](int) {
-					 std::string title = entry.title;
-					 if (Prompt("Rename game", &title) && !title.empty()) {
-						 entry.title = title;
-						 ini_.GetOrCreateSection("Aliases")->Set(entry.key, title);
-					 }
-				 }},
-				{"Favorite", favorites_.count(entry.key) ? "Yes" : "No",
-				 [&](int) {
-					 if (!favorites_.erase(entry.key)) {
-						 favorites_.insert(entry.key);
-					 }
-				 }},
-				{"Cover settings", ">", [&](int) { CoverSettings(entry); }},
-				{"Create HOME shortcut", ">", [&](int) { CreateShortcut(entry); }},
-				{"Manage installed content and savedata", ">", [&](int) { GameContent(entry); }},
-				{"Clear shader caches", "",
-				 [&](int) {
-					 if (Ask("Clear shader caches?", entry.title) && EnsureGameInfo(entry)) {
-						 bool cleared = true;
-						 const std::string id = entry.id;
-						 Busy(
-							 "Clearing shader caches",
-							 [&](const auto &) {
-								 std::vector<File::FileInfo> files;
-								 cleared = File::GetFilesInDir(GetSysDirectory(DIRECTORY_APP_CACHE), &files);
-								 for (const auto &file : files) {
-									 if (!file.isDirectory && file.name.compare(0, id.size() + 1, id + ".") == 0) {
-										 cleared = File::Delete(file.fullName) && cleared;
-									 }
-								 }
-							 },
-							 false);
-						 if (!cleared) {
-							 Message("Could not clear all shader caches", entry.title);
-						 }
-					 }
-				 }},
-				{"Clear game settings", "",
-				 [&](int) {
-					 if (Ask("Clear game settings?", entry.title) && EnsureGameInfo(entry)) {
-						 g_Config.DeleteGameConfig(entry.id);
-						 entry.customConfig = false;
-						 std::lock_guard<std::mutex> guard(entry.info->lock);
-						 entry.info->hasConfig = false;
-					 }
-				 }},
-				{"Delete game", "",
-				 [&](int) {
-					 if (Ask("Permanently delete game?", entry.title) && EnsureGameInfo(entry, false)) {
-						 bool ok = false;
-						 Busy("Deleting game", [&](const auto &) {
-							 entry.info->DisposeFileLoader();
-							 ok = entry.info->Delete();
-						 });
-						 if (!ok) {
-							 Message("Could not delete game", entry.path.ToVisualString());
-						 }
-						 deleted = ok;
-						 SwitchLibrary::RequestScan();
-					 }
-				 }},
 			};
-			rows.back().labelColor = {238, 135, 135, 255};
+			if (!isVsh) {
+				rows.push_back({"Rename game", ">",
+								[&](int) {
+									std::string title = entry.title;
+									if (Prompt("Rename game", &title) && !title.empty()) {
+										entry.title = title;
+										ini_.GetOrCreateSection("Aliases")->Set(entry.key, title);
+									}
+								}});
+			}
+			rows.push_back({"Favorite", favorites_.count(entry.key) ? "Yes" : "No",
+							[&](int) {
+								if (!favorites_.erase(entry.key)) {
+									favorites_.insert(entry.key);
+								}
+							}});
+			rows.push_back({"Cover settings", ">", [&](int) { CoverSettings(entry); }});
+			rows.push_back({"Create HOME shortcut", ">", [&](int) { CreateShortcut(entry); }});
+			if (isVsh) {
+				rows.push_back({"PSP firmware", ">", [&](int) { FirmwareSettings(); }});
+			} else {
+				rows.push_back({"Manage installed content and savedata", ">", [&](int) { GameContent(entry); }});
+			}
+			rows.push_back({"Clear shader caches", "",
+							[&](int) {
+								if (Ask("Clear shader caches?", entry.title) && EnsureGameInfo(entry)) {
+									bool cleared = true;
+									const std::string id = entry.id;
+									Busy(
+										"Clearing shader caches",
+										[&](const auto &) {
+											std::vector<File::FileInfo> files;
+											cleared = File::GetFilesInDir(GetSysDirectory(DIRECTORY_APP_CACHE), &files);
+											for (const auto &file : files) {
+												if (!file.isDirectory && file.name.compare(0, id.size() + 1, id + ".") == 0) {
+													cleared = File::Delete(file.fullName) && cleared;
+												}
+											}
+										},
+										false);
+									if (!cleared) {
+										Message("Could not clear all shader caches", entry.title);
+									}
+								}
+							}});
+			rows.push_back({"Clear game settings", "",
+							[&](int) {
+								if (Ask("Clear game settings?", entry.title) && EnsureGameInfo(entry)) {
+									g_Config.DeleteGameConfig(entry.id);
+									entry.customConfig = false;
+									std::lock_guard<std::mutex> guard(entry.info->lock);
+									entry.info->hasConfig = false;
+								}
+							}});
+			if (!isVsh) {
+				rows.push_back({"Delete game", "",
+								[&](int) {
+									if (Ask("Permanently delete game?", entry.title) && EnsureGameInfo(entry, false)) {
+										bool ok = false;
+										Busy("Deleting game", [&](const auto &) {
+											entry.info->DisposeFileLoader();
+											ok = entry.info->Delete();
+										});
+										if (!ok) {
+											Message("Could not delete game", entry.path.ToVisualString());
+										}
+										deleted = ok;
+										SwitchLibrary::RequestScan();
+									}
+								}});
+				rows.back().labelColor = {238, 135, 135, 255};
+			}
 			return rows;
 		},
 		0, page);
@@ -7216,16 +7296,18 @@ Result Launcher::Run() {
 			}
 			if (headerFocus_) {
 				if (std::abs(direction) == 1) {
-					headerSelection_ = (headerSelection_ + direction + 4) % 4;
+					headerSelection_ = (headerSelection_ + direction + 5) % 5;
+					Sound(0);
 				}
 				if (direction == 2) {
 					headerFocus_ = false;
 				}
-			} else if (direction && !visible_.empty()) {
-				if (direction == -2 && (view_ == 0 || selection_ % (columns_ * rows_) < columns_)) {
+			} else if (direction) {
+				if (direction == -2 && (visible_.empty() || view_ == 0 || selection_ % (columns_ * rows_) < columns_)) {
 					headerFocus_ = true;
 					headerSelection_ = view_;
-				} else {
+					Sound(0);
+				} else if (!visible_.empty()) {
 					selection_ = view_ == 0 ? std::clamp(selection_ + (direction > 0 ? 1 : -1), 0, (int)visible_.size() - 1)
 											: LibraryMove(selection_, direction, columns_, rows_, (int)visible_.size());
 					Sound(0);
@@ -7246,10 +7328,12 @@ Result Launcher::Run() {
 				if (std::abs(touchDelta_) > 80 && event.type == SDL_EVENT_FINGER_UP && !visible_.empty()) {
 					pageLibrary(touchDelta_ > 0 ? -1 : 1);
 				} else if (y < 90) {
+					SDL_FPoint point{x, y};
 					if (x > WIDTH - 100) {
 						Settings();
+					} else if (SDL_PointInRectFloat(&point, &xmbRect_)) {
+						LaunchXMB();
 					} else {
-						SDL_FPoint point{x, y};
 						for (int tab = 0; tab < 3; ++tab) {
 							if (SDL_PointInRectFloat(&point, &tabRects_[tab])) {
 								view_ = tab;
@@ -7279,8 +7363,10 @@ Result Launcher::Run() {
 				}
 			}
 			if (activate && headerFocus_) {
-				if (headerSelection_ == 3) {
+				if (headerSelection_ == 4) {
 					Settings();
+				} else if (headerSelection_ == 3) {
+					LaunchXMB();
 				} else {
 					view_ = headerSelection_;
 					FilterLibrary();

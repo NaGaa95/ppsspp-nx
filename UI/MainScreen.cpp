@@ -1088,8 +1088,13 @@ void UmdReplaceScreen::CreateContentViews(UI::ViewGroup *parent) {
 	ScrollView *scrollAllGames = new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT));
 	scrollAllGames->SetTag("UmdReplaceAllGames");
 
+#if PPSSPP_PLATFORM(SWITCH)
+	GameBrowser *tabAllGames = new GameBrowser(GetRequesterToken(), Path("!LIBRARY"), BrowseFlags::UMDS_ONLY, portrait, &g_Config.iGameBrowserView2, screenManager(),
+		"", "", new LinearLayoutParams(FILL_PARENT, FILL_PARENT));
+#else
 	GameBrowser *tabAllGames = new GameBrowser(GetRequesterToken(), Path(g_Config.currentDirectory), BrowseFlags::STANDARD | BrowseFlags::UMDS_ONLY, portrait, &g_Config.iGameBrowserView2, screenManager(),
 		"", "", new LinearLayoutParams(FILL_PARENT, FILL_PARENT));
+#endif
 
 	scrollAllGames->Add(tabAllGames);
 
