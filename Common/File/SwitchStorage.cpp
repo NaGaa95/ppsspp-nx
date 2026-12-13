@@ -1153,7 +1153,7 @@ bool replaceLostConnection(const std::shared_ptr<SmbMount>& old)
 }
 
 // Reconnects a share whose connection dropped (found by a failed request, or by an echo to an idle share
-// every 30 s) at once, then after 5, 10, 20, 40 and 60 s; then it stays Failed until reconnected by hand.
+// every 30 s) at once, then after 5, 10, 20 and 40 s, then every 60 s: a game playing from it has no other way back.
 void keeperLoop()
 {
 	struct Retry
@@ -1214,7 +1214,7 @@ void keeperLoop()
 				it = retries.erase(it);
 				continue;
 			}
-			if (retry.tries > kRetryDelays.size() || std::chrono::steady_clock::now() < retry.next)
+			if (std::chrono::steady_clock::now() < retry.next)
 			{
 				++it;
 				continue;
@@ -1227,9 +1227,9 @@ void keeperLoop()
 				it = retries.erase(it);
 				continue;
 			}
-			if (retry.tries < kRetryDelays.size())
-				retry.next = std::chrono::steady_clock::now() + std::chrono::seconds(kRetryDelays[retry.tries]);
-			++retry.tries;
+			retry.next = std::chrono::steady_clock::now() + std::chrono::seconds(kRetryDelays[std::min(retry.tries, kRetryDelays.size() - 1)]);
+			if (retry.tries < kRetryDelays.size() - 1)
+				++retry.tries;
 			++it;
 		}
 		mounts.clear();
