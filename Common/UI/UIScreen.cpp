@@ -1,6 +1,7 @@
 #include <algorithm>
 
 #include "Common/Log.h"
+#include "Common/StringUtils.h"
 #include "Common/System/Display.h"
 #include "Common/System/System.h"
 #include "Common/System/Request.h"
@@ -26,6 +27,14 @@ UIScreen::~UIScreen() {
 DeviceOrientation UIScreen::GetDeviceOrientation() const {
 	// TODO: On some platforms, we can do a more sophisticated check.
 	return g_display.GetDeviceOrientation();
+}
+
+// To what had it before another screen covered this one.
+void UIScreen::RestoreFocus() {
+	if (restoreFocus_ && root_) {
+		restoreFocus_ = false;
+		root_->PersistData(UI::PERSIST_RESTORE, "root", focusUnderneath_);
+	}
 }
 
 void UIScreen::DoRecreateViews() {
@@ -56,6 +65,7 @@ void UIScreen::DoRecreateViews() {
 	if (persisting && root_ != nullptr) {
 		// Still creating views: restoring a TabHolder's current tab can create the tab.
 		root_->PersistData(UI::PERSIST_RESTORE, "root", persisted);
+		RestoreFocus();
 
 		// Update layout and refocus so things scroll into view.
 		// This is for resizing down, when focused on something now offscreen.
@@ -66,6 +76,24 @@ void UIScreen::DoRecreateViews() {
 		}
 	}
 	SetCreatingViews(false);
+}
+
+void UIScreen::focusChanged(ScreenFocusChange focusChange) {
+	Screen::focusChanged(focusChange);
+	if (focusChange == ScreenFocusChange::FOCUS_BECAME_TOP) {
+		restoreFocus_ = !focusUnderneath_.empty();
+		return;
+	}
+	focusUnderneath_.clear();
+	if (root_ && UI::GetFocusedView()) {
+		UI::PersistMap state;
+		root_->PersistData(UI::PERSIST_SAVE, "root", state);
+		for (const auto &[key, value] : state) {
+			if (startsWith(key, "ViewFocused::")) {
+				focusUnderneath_[key] = value;
+			}
+		}
+	}
 }
 
 bool UIScreen::touch(const TouchInput &touch) {
@@ -110,6 +138,8 @@ void UIScreen::update() {
 	}
 
 	DoRecreateViews();
+
+	RestoreFocus();
 
 	if (root_) {
 		DialogResult result = UpdateViewHierarchy(root_, AllowFocusMovement());

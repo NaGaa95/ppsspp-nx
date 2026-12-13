@@ -167,6 +167,12 @@ void SettingsPagesDialogScreen::CreateSettingsTabContents(int settingsTab, UI::L
 // clickable if there's room (horizontal layout). Also has the search and help buttons.
 void SettingsPagesDialogScreen::CreateNavBar(UI::ViewGroup *parent, int settingsTab, const std::vector<std::string> &titles, const std::string &helpTag) {
 	using namespace UI;
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+	if (titles.size() == 1) {
+		// The tab shows it already.
+		return;
+	}
+#endif
 	const SettingsTab &tab = settingsTabs_[settingsTab];
 	const Margins barPadding(12, 0, 12, 0);
 	LinearLayout *bar = parent->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, ITEM_HEIGHT, Margins(0, 12))));
@@ -405,13 +411,13 @@ bool SettingsPagesDialogScreen::key(const KeyInput &key) {
 	if (key.flags & KeyInputFlags::DOWN) {
 		ClearHighlight();
 	}
-	if ((key.flags & KeyInputFlags::DOWN) && UI::IsEscapeKey(key)) {
+	if ((key.flags & KeyInputFlags::DOWN) && UI::IsEscapeKey(key) && !(tabHolder_ && tabHolder_->IsTabFocused())) {
 		if (GoBack(CurrentSettingsTab())) {
 			UI::PlayUISound(UI::UISound::BACK);
 			return true;
 		}
 	}
-	return UIBaseDialogScreen::key(key);
+	return UITabbedBaseDialogScreen::key(key);
 }
 
 bool SettingsPagesDialogScreen::touch(const TouchInput &touch) {

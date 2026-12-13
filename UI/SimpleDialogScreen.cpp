@@ -4,6 +4,9 @@
 #include "Common/UI/PopupScreens.h"
 #include "Common/UI/ScreenManager.h"
 #include "UI/MiscViews.h"
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+#include "UI/SwitchQuickMenu.h"
+#endif
 
 ViewLayoutMode UISimpleBaseDialogScreen::LayoutMode() const {
 	return (flags_ & SimpleDialogFlags::ContentsCanScroll) ? ViewLayoutMode::IgnoreBottomInset : ViewLayoutMode::ApplyInsets;
@@ -139,6 +142,36 @@ void UITwoPaneBaseDialogScreen::CreateViews() {
 			CreateSettingsViews(settingsPane, false);
 		}
 		root_ = root;
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+	} else if (!(flags_ & TwoPaneFlags::NoBackButton)) {
+		std::function<void(View *)> menu;
+		if (flags_ & TwoPaneFlags::CustomContextMenu) {
+			menu = [this](View *button) {
+				screenManager()->push(new PopupCallbackScreen([this](UI::ViewGroup *parent) {
+					CreateContextMenu(parent);
+				}, button));
+			};
+		}
+		LinearLayout *columns;
+		root_ = SwitchUI::TwoPanePage(this, GetTitle(), menu, &columns);
+		LinearLayout *settings = new LinearLayout(ORIENT_VERTICAL, new LinearLayoutParams(SettingsWidth() + 50.0f, FILL_PARENT));
+		LinearLayout *contents = new LinearLayout(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, FILL_PARENT, 1.0f));
+		SwitchUI::StylePanel(settings);
+		SwitchUI::StylePanel(contents);
+
+		ScrollView *scroll = settings->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, FILL_PARENT, 1.0f)));
+		LinearLayout *settingsPane = scroll->Add(new LinearLayout(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+		settingsPane->SetSpacing(0.0f);
+		CreateSettingsViews(settingsPane, false);
+		createContentViews(contents);
+
+		columns->Add(contents);
+		if (settingsPane->GetNumSubviews() == 0) {
+			delete settings;
+		} else {
+			columns->Insert((flags_ & TwoPaneFlags::SettingsToTheRight) ? 1 : 0, settings);
+		}
+#endif
 	} else {
 		LinearLayout *root = new LinearLayout(ORIENT_VERTICAL, new LayoutParams(FILL_PARENT, FILL_PARENT));
 		std::string title(GetTitle());

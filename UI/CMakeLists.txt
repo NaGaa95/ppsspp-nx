@@ -161,7 +161,7 @@ list(APPEND UISource
 # to be defined before this add_subdirectory() call rather than in here.
 if(USE_LIBNX)
 	list(REMOVE_ITEM UISource Store.cpp RemoteISOScreen.cpp)
-	list(APPEND UISource SwitchUIStyle.h SwitchUIStyle.cpp)
+	list(APPEND UISource SwitchUIStyle.h SwitchUIStyle.cpp SwitchQuickMenu.h SwitchQuickMenu.cpp SwitchPauseScreen.cpp SwitchGameInfoScreen.h SwitchGameInfoScreen.cpp)
 endif()
 
 add_library(ppsspp_ui STATIC ${UISource})

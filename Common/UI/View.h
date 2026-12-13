@@ -122,6 +122,13 @@ struct Theme {
 
 	// TODO: Should it be here?
 	float choiceRoundRadius = 16.0f;
+
+	// For gamepads: the focused item is round on its own, values change with left and right (and show arrows),
+	// and checkboxes are drawn as switches, in these colors.
+	bool gamepadItems = false;
+	uint32_t switchOnColor = 0xFF000000;
+	uint32_t switchOffColor = 0xFF000000;
+	uint32_t switchKnobColor = 0xFFFFFFFF;
 };
 
 // The four cardinal directions should be enough, plus Prev/Next in "element order".
@@ -373,6 +380,9 @@ private:
 };
 
 View *GetFocusedView();
+
+// position goes from 0 (off) to 1 (on).
+void DrawSwitch(UIContext &dc, const Bounds &bounds, float position, uint32_t onColor, float alpha = 1.0f);
 
 class Tween;
 class CallbackColorTween;
@@ -822,6 +832,9 @@ public:
 	void SetIconLeft(ImageID iconImage) {
 		image_ = iconImage;
 	}
+	ImageID GetIconLeft() const {
+		return image_;
+	}
 	void SetIconRight(ImageID iconImage, float scale = 1.0f, float rot = 0.0f, bool flipH = false, bool keepColor = true) {
 		rightIconKeepColor_ = keepColor;
 		rightIconScale_ = scale;
@@ -848,6 +861,11 @@ public:
 	}
 	void SetSelectedIndicator(bool selected) {
 		selected_ = selected;
+	}
+	// Replaces the theme's colors while it has no focus and isn't pressed.
+	void SetTileColors(uint32_t background, uint32_t icon) {
+		tileColor_ = background;
+		iconColor_ = icon;
 	}
 
 protected:
@@ -876,6 +894,8 @@ protected:
 	bool hideTitle_ = false;
 	float shine_ = false;
 	bool iconOnly_ = false;
+	uint32_t tileColor_ = 0;
+	uint32_t iconColor_ = 0;
 
 private:
 	bool selected_ = false;
@@ -949,7 +969,21 @@ public:
 		passwordMasking_ = true;
 	}
 
+	bool Key(const KeyInput &key) override;
+	bool Touch(const TouchInput &input) override;
+	void Update() override;
+	bool CanMoveFocus(FocusMove dir) const override { return !stepping_ || (dir != FocusMove::LEFT && dir != FocusMove::RIGHT); }
+
+	// With Theme::gamepadItems, left and right change the value. Off for a change that needs more than that, like a restart.
+	void SetSteppable(bool steppable) { steppable_ = steppable; }
+
 protected:
+	virtual bool CanStep() const { return false; }
+	virtual void Step(int direction) {}
+	// How many steps the whole range has, for holding the button. 0 to not speed up.
+	virtual int NumSteps() const { return 0; }
+	void ClickInternal() override;
+
 	virtual std::string ValueText(bool *shadow) const = 0;
 	virtual ImageID ValueImage() const { return ImageID::invalid(); }
 
@@ -962,6 +996,17 @@ protected:
 	}
 
 	bool passwordMasking_ = false;
+
+private:
+	bool ShowsArrows(const UIContext &dc) const;
+
+	bool steppable_ = true;
+	bool stepping_ = false;
+	SliderKeyRepeat repeat_;
+	// Where the arrows are, and where the last touch was.
+	Bounds arrows_[2];
+	float touchX_ = 0.0f;
+	bool touching_ = false;
 };
 
 class ChoiceWithCallbackValueDisplay : public AbstractChoiceWithValueDisplay {

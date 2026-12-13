@@ -47,10 +47,15 @@ TabHolder::TabHolder(Orientation orientation, float stripSize, TabHolderFlags fl
 		}
 	} else {
 		tabContainer_ = new LinearLayout(ORIENT_VERTICAL, new LayoutParams(stripSize, FILL_PARENT));
-		tabContainer_->Add(new Spacer(12.0f));
+		if (!(flags & TabHolderFlags::Tiles)) {
+			tabContainer_->Add(new Spacer(12.0f));
+		}
 		tabContainer_->SetSpacing(0.0f);
 		tabStrip_ = new ChoiceStrip(orientation, new LinearLayoutParams(FILL_PARENT, FILL_PARENT));
 		tabStrip_->SetTopTabs(true);
+		if (flags & TabHolderFlags::Tiles) {
+			tabStrip_->SetSpacing(12.0f);
+		}
 		tabScroll_ = new ScrollView(orientation, new LinearLayoutParams(1.0f));
 		tabScroll_->Add(tabStrip_);
 		tabContainer_->Add(tabScroll_);
@@ -58,7 +63,11 @@ TabHolder::TabHolder(Orientation orientation, float stripSize, TabHolderFlags fl
 	}
 	tabStrip_->OnChoice.Handle(this, &TabHolder::OnTabClick);
 
-	Add(new Spacer(4.0f))->SetSeparator();
+	if (flags & TabHolderFlags::Tiles) {
+		Add(new Spacer(20.0f));
+	} else {
+		Add(new Spacer(4.0f))->SetSeparator();
+	}
 
 	ViewGroup *contentHolder_ = new LinearLayout(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, FILL_PARENT, 1.0f));
 	if (bannerView) {
@@ -70,8 +79,79 @@ TabHolder::TabHolder(Orientation orientation, float stripSize, TabHolderFlags fl
 	Add(contentHolder_);
 }
 
-void TabHolder::EnablePaneNavigation(ViewGroup *root) {
-	root->SetFocusNavigation([this, remembered = std::vector<View *>()](View *origin, FocusMove direction) mutable -> View * {
+// The tab order includes disabled views, which can take focus. Pane navigation skips them.
+std::vector<View *> TabHolder::PageOptions() const {
+	std::vector<View *> options;
+	if (currentTab_ < 0 || currentTab_ >= (int)tabs_.size() || !tabs_[currentTab_]) {
+		return options;
+	}
+	tabs_[currentTab_]->CollectTabOrder(&options);
+	options.erase(std::remove_if(options.begin(), options.end(),
+								 [](View *view) {
+									 if (!view->IsEnabled()) {
+										 return true;
+									 }
+									 for (ViewGroup *parent = view->Parent(); parent; parent = parent->Parent()) {
+										 if (!parent->IsEnabled() || parent->GetVisibility() != V_VISIBLE) {
+											 return true;
+										 }
+									 }
+									 return false;
+								 }),
+				  options.end());
+	return options;
+}
+
+View *TabHolder::OptionToFocus() const {
+	const std::vector<View *> options = PageOptions();
+	if (currentTab_ < (int)lastOptions_.size()) {
+		auto it = std::find(options.begin(), options.end(), lastOptions_[currentTab_]);
+		if (it != options.end()) {
+			return *it;
+		}
+	}
+	return options.empty() ? nullptr : options.front();
+}
+
+View *TabHolder::GetTabView(int tab) const {
+	return tabStrip_->GetViewByIndex(tab);
+}
+
+void TabHolder::Update() {
+	LinearLayout::Update();
+	if (focusTab_) {
+		focusTab_ = false;
+		GetTabView(currentTab_)->SetFocus(FocusFlags::CAUSE_FOCUS_MOVE);
+	} else if (IsTabFocused()) {
+		SetCurrentTab(tabStrip_->IndexOfSubview(GetFocusedView()));
+	}
+	if (focusPage_) {
+		// The new page can be recreated after the tab changed, so this waits for the next update.
+		focusPage_ = false;
+		if (View *option = OptionToFocus()) {
+			option->SetFocus(FocusFlags::CAUSE_FOCUS_MOVE);
+		}
+	}
+}
+
+bool TabHolder::IsTabFocused() const {
+	return paneNavigation_ && IsFocusMovementEnabled() && GetFocusedView() && tabStrip_->ContainsSubview(GetFocusedView());
+}
+
+bool TabHolder::FocusCurrentTab() {
+	View *focused = GetFocusedView();
+	if (!paneNavigation_ || !IsFocusMovementEnabled() || !focused || IsTabFocused()) {
+		return false;
+	}
+	lastOptions_.resize(tabs_.size());
+	lastOptions_[currentTab_] = focused;
+	focusTab_ = true;
+	return true;
+}
+
+void TabHolder::EnablePaneNavigation(ViewGroup *root, View *above) {
+	paneNavigation_ = true;
+	root->SetFocusNavigation([this, above](View *origin, FocusMove direction) -> View * {
 		if (tabOrientation_ != ORIENT_VERTICAL || !origin || currentTab_ < 0 || currentTab_ >= (int)tabs_.size()) {
 			return nullptr;
 		}
@@ -79,45 +159,36 @@ void TabHolder::EnablePaneNavigation(ViewGroup *root) {
 		if (!page) {
 			return nullptr;
 		}
-		remembered.resize(tabs_.size());
-		std::vector<View *> order;
-		page->CollectTabOrder(&order);
-		order.erase(std::remove_if(order.begin(), order.end(),
-								   [](View *view) {
-									   // The tab order includes disabled views, which can take focus. Pane navigation skips them.
-									   if (!view->IsEnabled()) {
-										   return true;
-									   }
-									   for (ViewGroup *parent = view->Parent(); parent; parent = parent->Parent()) {
-										   if (!parent->IsEnabled() || parent->GetVisibility() != V_VISIBLE) {
-											   return true;
-										   }
-									   }
-									   return false;
-								   }),
-					order.end());
 		if (page->ContainsSubview(origin)) {
-			remembered[currentTab_] = origin;
+			lastOptions_.resize(tabs_.size());
+			lastOptions_[currentTab_] = origin;
 			if (direction == FocusMove::LEFT) {
 				return tabStrip_->GetViewByIndex(currentTab_);
 			}
 			if (direction == FocusMove::UP || direction == FocusMove::DOWN) {
-				auto it = std::find(order.begin(), order.end(), origin);
-				if (it == order.end()) {
-					return order.empty() ? origin : order.front();
+				const std::vector<View *> options = PageOptions();
+				auto it = std::find(options.begin(), options.end(), origin);
+				if (it == options.end()) {
+					return options.empty() ? origin : options.front();
 				}
 				if (direction == FocusMove::DOWN) {
-					return it + 1 == order.end() ? origin : *(it + 1);
+					return it + 1 == options.end() ? origin : *(it + 1);
 				}
-				return it == order.begin() ? origin : *(it - 1);
+				if (it == options.begin()) {
+					return above && above->IsEnabled() ? above : origin;
+				}
+				return *(it - 1);
 			}
 			if (direction == FocusMove::RIGHT) {
 				View *next = page->FindNeighbor(origin, direction, NeighborResult()).view;
 				return next ? next : origin;
 			}
-		} else if (tabContainer_->ContainsSubview(origin) && direction == FocusMove::RIGHT) {
-			auto it = std::find(order.begin(), order.end(), remembered[currentTab_]);
-			return it != order.end() ? *it : order.empty() ? origin : order.front();
+		} else if ((tabContainer_->ContainsSubview(origin) && direction == FocusMove::RIGHT) || (above && origin == above && direction == FocusMove::DOWN)) {
+			View *option = OptionToFocus();
+			return option ? option : origin;
+		} else if (tabStrip_->ContainsSubview(origin) && tabContainer_->GetNumSubviews() == 1 && (direction == FocusMove::UP || direction == FocusMove::DOWN)) {
+			const int count = (int)tabs_.size();
+			return GetTabView((tabStrip_->IndexOfSubview(origin) + (direction == FocusMove::UP ? count - 1 : 1)) % count);
 		}
 		return nullptr;
 	});
@@ -142,7 +213,7 @@ void TabHolder::AddTabContents(std::string_view title, ImageID imageId, ViewGrou
 	} else {
 		tabStrip_->AddChoice(title);
 	}
-	tabStrip_->SetRoundCorners(orientation_ == Orientation::ORIENT_HORIZONTAL ? RoundCorners::Left : RoundCorners::Top);
+	tabStrip_->SetRoundCorners((flags_ & TabHolderFlags::Tiles) ? RoundCorners::All : orientation_ == Orientation::ORIENT_HORIZONTAL ? RoundCorners::Left : RoundCorners::Top);
 
 	contents_->Add(tabContents);
 	if (tabs_.size() > 1)
@@ -164,7 +235,7 @@ void TabHolder::AddTabDeferred(std::string_view title, ImageID imageId, std::fun
 	} else {
 		tabStrip_->AddChoice(title);
 	}
-	tabStrip_->SetRoundCorners(orientation_ == Orientation::ORIENT_HORIZONTAL ? RoundCorners::Left : RoundCorners::Top);
+	tabStrip_->SetRoundCorners((flags_ & TabHolderFlags::Tiles) ? RoundCorners::All : orientation_ == Orientation::ORIENT_HORIZONTAL ? RoundCorners::Left : RoundCorners::Top);
 	
 	tabTweens_.push_back(nullptr);
 	createFuncs_.push_back(createCb);
@@ -286,6 +357,12 @@ bool TabHolder::SetCurrentTab(int tab, bool skipTween) {
 		tabTweens_[tab]->Divert(Point2D(0.0f, 0.0f));
 	}
 	tabs_[tab]->SetVisibility(V_VISIBLE);
+	if (paneNavigation_ && GetFocusedView() && tabs_[currentTab_]->ContainsSubview(GetFocusedView())) {
+		lastOptions_.resize(tabs_.size());
+		lastOptions_[currentTab_] = GetFocusedView();
+		focusPage_ = true;
+	}
+	focusTab_ = IsTabFocused();
 
 	currentTab_ = tab;
 	tabStrip_->SetSelection(tab, false);
@@ -300,6 +377,12 @@ void TabHolder::OnTabClick(EventParams &e) {
 	// We have e.b set when it was an explicit click action.
 	// In that case, we make the view gone and then visible - this scrolls scrollviews to the top.
 	if (e.b != 0) {
+		// (the shoulder buttons also get here, with another tab than the focused one)
+		if (IsTabFocused() && e.v == GetFocusedView()) {
+			SetCurrentTab((int)e.a);
+			focusPage_ = true;
+			return;
+		}
 		if ((int)e.a == currentTab_) {
 			UI::EventParams e2{};
 			e2.v = this;

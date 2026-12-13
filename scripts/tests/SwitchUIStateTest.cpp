@@ -158,23 +158,23 @@ int main(int argc, char **argv) {
 	puts("Switch menu keys passed: physical A confirm/B back, independent PSP preferences/mappings, keyboard and shoulders.");
 	TestWidgets();
 	configPath = std::string(argv[1]) + "/launcher.ini"; CONFIG_PATH = configPath.c_str();
-	assert(LauncherProbe().columns_ == 4 && LauncherProbe().theme_ == LauncherProbe::Theme::WAVES);
+	assert(LauncherProbe().columns_ == 5 && LauncherProbe().theme_ == LauncherProbe::Theme::WAVES);
 	{
 		// The grid size and theme of older versions.
 		LauncherProbe p; p.appearance_->Set("Classic", true); p.appearance_->Set("Columns", 6); p.appearance_->Set("Rows", 2);
 		for (const char *key : {"Theme", "GridColumns", "GridRows"}) { p.appearance_->Delete(key); }
 		assert(WriteLauncherConfig(p.ini_));
-		LauncherProbe old; assert(old.theme_ == LauncherProbe::Theme::CLASSIC && old.columns_ == 4 && old.rows_ == 3);
+		LauncherProbe old; assert(old.theme_ == LauncherProbe::Theme::CLASSIC && old.columns_ == 5 && old.rows_ == 3);
 		old.theme_ = LauncherProbe::Theme::SYMBOLS; old.SaveAppearance();
 		bool classic; assert(!old.appearance_->Get("Classic", &classic));
 		assert(LauncherProbe().theme_ == LauncherProbe::Theme::SYMBOLS);
 	}
 	{
-		LauncherProbe p; p.columns_ = 5; p.favorites_.insert("favorite");
+		LauncherProbe p; p.columns_ = 2; p.favorites_.insert("favorite");
 		p.ini_.GetOrCreateSection("Aliases")->Set("game", "Custom title");
 		p.SaveAppearance();
 	}
-	assert(LauncherProbe().columns_ == 5);
+	assert(LauncherProbe().columns_ == 2);
 	{
 		LauncherProbe p; p.columns_ = 6; p.theme_ = LauncherProbe::Theme::CLASSIC; p.animations_ = false; p.titles_ = false; p.rows_ = 2;
 		p.SaveAppearance();
@@ -197,6 +197,6 @@ int main(int argc, char **argv) {
 	}
 	IniFile full; full.GetOrCreateSection("Test")->Set("Data", std::string(1024, 'x'));
 	assert(!full.Save(Path("/dev/full")));
-	puts("Launcher persistence passed: four by three default, older settings, save/restart, existing-target replacement, other preferences/aliases/favorites, failed rename/rollback, short writes.");
+	puts("Launcher persistence passed: five by three default, older settings, save/restart, existing-target replacement, other preferences/aliases/favorites, failed rename/rollback, short writes.");
 	KeyMap::ClearAllMappings();
 }

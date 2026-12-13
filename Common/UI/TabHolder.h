@@ -17,6 +17,7 @@ enum class TabHolderFlags {
 	BackButton = 1,
 	HorizontalOnlyIcons = 2,
 	VerticalShowIcons = 4,
+	Tiles = 8,  // Vertical only: the tabs are apart from each other and from the contents.
 };
 ENUM_CLASS_BITOPS(TabHolderFlags);
 
@@ -33,9 +34,21 @@ public:
 	void EnableTab(int tab, bool enabled);
 
 	void AddBack(UIScreen *parent);
-	// Install on the enclosing root. Vertical moves stay in the current page;
-	// left returns to its tab and right restores the last focused option.
-	void EnablePaneNavigation(ViewGroup *root);
+	// Install on the enclosing root. Vertical moves stay in the current page, except up from its first option
+	// to above (if any); left returns to its tab and right restores the last focused option.
+	// Moving between the tabs (which goes around) shows their pages, and choosing one goes to its page.
+	// When the tab changes with focus in the page, it goes to an option of the new one.
+	void EnablePaneNavigation(ViewGroup *root, View *above = nullptr);
+	// With pane navigation. FocusCurrentTab moves the focus from the page to its tab, and returns false if it isn't in the page.
+	bool IsTabFocused() const;
+	bool FocusCurrentTab();
+	// The last focused option of the current page, or the first. Null if there's nothing to focus.
+	View *OptionToFocus() const;
+
+	void Update() override;
+	View *GetTabView(int tab) const;
+	// Around the contents of all tabs.
+	ViewGroup *ContentHolder() const { return contents_->Parent(); }
 
 	// Returns true if the tab wasn't created before (but is now).
 	bool SetCurrentTab(int tab, bool skipTween = false);
@@ -62,6 +75,7 @@ public:
 private:
 	void AddTabContents(std::string_view title, ImageID imageId, ViewGroup *tabContents);
 	void OnTabClick(EventParams &e);
+	std::vector<View *> PageOptions() const;
 
 	View *bannerView_ = nullptr;
 	LinearLayout *tabContainer_ = nullptr;
@@ -75,6 +89,11 @@ private:
 	std::vector<ViewGroup *> tabs_;
 	std::vector<AnchorTranslateTween *> tabTweens_;  // NOTE: The tweens are actually owned by the tabs.
 	std::vector<std::function<ViewGroup *()>> createFuncs_;
+
+	bool paneNavigation_ = false;
+	bool focusPage_ = false;
+	bool focusTab_ = false;
+	std::vector<View *> lastOptions_;  // Per tab, and possibly gone, so only to compare with.
 };
 
 class ChoiceStrip : public LinearLayout {

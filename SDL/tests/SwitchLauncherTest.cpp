@@ -13,13 +13,18 @@
 using namespace SwitchLauncher;
 
 int main() {
-	const auto gameMenu = LayoutMenuRows(10, 148, 608, 56, true);
-	assert(gameMenu.visible == 10 && gameMenu.height >= 32);
-	assert(gameMenu.top + gameMenu.visible * gameMenu.height + 56 <= 608);
-	for (int count : {1, 2, 9, 10, 12, 40}) {
-		const auto menu = LayoutMenuRows(count, 148, 608, 56, count <= 12);
-		assert(menu.visible > 0 && menu.visible <= count);
-		assert(menu.top >= 148 && menu.top + menu.height * menu.visible + 56 <= 608);
+	{
+		// The game menu: a card, four tiles beside it and a row of buttons below.
+		struct Rect {
+			float x, y, w, h;
+		};
+		const std::vector<Rect> rects{{60, 100, 580, 452},	{658, 100, 272, 217}, {948, 100, 272, 217}, {658, 335, 272, 217},
+									  {948, 335, 272, 217}, {60, 572, 120, 60},	  {192, 572, 240, 60},	{1100, 572, 120, 60}};
+		assert(NearestRect(rects, 0, 1) == 1 && NearestRect(rects, 1, 1) == 2 && NearestRect(rects, 2, 1) == 2);
+		assert(NearestRect(rects, 1, 2) == 3 && NearestRect(rects, 4, -2) == 2 && NearestRect(rects, 4, -1) == 3);
+		assert(NearestRect(rects, 3, -1) == 0 && NearestRect(rects, 0, -2) == 0 && NearestRect(rects, 0, -1) == 0);
+		assert(NearestRect(rects, 0, 2) == 5 && NearestRect(rects, 5, 1) == 6 && NearestRect(rects, 6, -2) == 0);
+		assert(NearestRect(rects, 4, 2) == 7 && NearestRect(rects, 7, -2) == 4 && NearestRect(rects, 7, 2) == 7);
 	}
 	for (const auto dimensions : {std::pair{144, 80}, {480, 720}, {1280, 720}}) {
 		int uploaded = 0, frames = 0;
@@ -97,8 +102,8 @@ int main() {
 					for (size_t i = 0; i < grid.cells.size(); ++i) {
 						const LibraryCell &cell = grid.cells[i];
 						assert(cell.width > 0 && cell.height > 0);
-						assert(cell.x >= 39.5f && cell.x + cell.width <= 1240.5f);
-						assert(cell.y >= 84 && cell.y + cell.height + title <= 672);
+						assert(cell.x >= 59.5f && cell.x + cell.width <= 1220.5f);
+						assert(cell.y >= 104 && cell.y + cell.height + title <= 644);
 						if (!i) {
 							continue;
 						}

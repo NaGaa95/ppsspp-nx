@@ -1835,6 +1835,9 @@ if(USE_LIBNX)
 	foreach(asset IN LISTS SWITCH_ROMFS_FILES)
 		configure_file("${CMAKE_CURRENT_SOURCE_DIR}/assets/${asset}" "${SWITCH_ROMFS_DIR}/${asset}" COPYONLY)
 	endforeach()
+	# For the HOME Menu shortcut to PPSSPP itself.
+	configure_file("${CMAKE_CURRENT_SOURCE_DIR}/icons/PPSSPP-icon.jpg" "${SWITCH_ROMFS_DIR}/launcher/icon.jpg" COPYONLY)
+	list(APPEND SWITCH_ROMFS_FILES launcher/icon.jpg)
 	dkp_add_asset_target(PPSSPP_romfs "${SWITCH_ROMFS_DIR}")
 	dkp_track_assets(PPSSPP_romfs FILES ${SWITCH_ROMFS_FILES})
 

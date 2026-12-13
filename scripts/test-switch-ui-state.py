@@ -41,7 +41,6 @@ def main():
     launcher = read("SDL/SwitchLauncher.cpp")
     keymap = read("Core/KeyMap.cpp")
     popups = read("Common/UI/PopupScreens.cpp")
-    style = read("UI/SwitchUIStyle.cpp")
     route_start = native.index("InputMode inputMode =", native.index("bool NativeKey("))
     route_end = native.index("// Leave volume keys", route_start)
     axis_start = native.index("if (g_screenManager->PassInputToMapper()", native.index("void NativeAxis("))
@@ -70,7 +69,6 @@ def main():
         "COLUMN_DEFAULT": re.search(r"int columns_\s*=\s*\d+;", launcher).group(),
         "POPUP_CLICK": body(popups, "void PopupMultiChoice::HandleClick("),
         "POPUP_CHOICE": body(popups, "void PopupMultiChoice::ChoiceCallback("),
-        "FOOTER_DRAW": body(body(style, "class FooterView"), "void Draw(UIContext &dc)").replace("GetI18NCategory(", "FooterCategory("),
         "SDL_BACKEND_ORDER": body(launcher[render_start:], "if (ptr == &g_Config.iGPUBackend)"),
     }
     for name, value in replacements.items():

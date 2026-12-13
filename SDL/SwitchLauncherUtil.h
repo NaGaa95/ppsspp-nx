@@ -16,15 +16,31 @@
 
 namespace SwitchLauncher {
 
-struct MenuRowsLayout {
-	int top, height, visible;
-};
-
-inline MenuRowsLayout LayoutMenuRows(int count, int top, int bottom, int gap, bool fit) {
-	const int available = std::max(1, bottom - top - gap);
-	const int height = fit ? std::clamp(available / std::max(1, count), 32, 44) : 44;
-	const int visible = std::min(count, std::max(1, available / height));
-	return {top + (fit ? std::max(0, (available - visible * height) / 2) : 0), height, visible};
+// The closest box in a direction (-1 left, 1 right, -2 up, 2 down), or from if there's none.
+template <typename Rect>
+int NearestRect(const std::vector<Rect> &rects, int from, int direction) {
+	const Rect &origin = rects[from];
+	const bool vertical = std::abs(direction) == 2;
+	int best = from;
+	float bestScore = 1e9f;
+	for (int i = 0; i < (int)rects.size(); ++i) {
+		const Rect &rect = rects[i];
+		const float distance = vertical ? (direction > 0 ? rect.y - (origin.y + origin.h) : origin.y - (rect.y + rect.h))
+										: (direction > 0 ? rect.x - (origin.x + origin.w) : origin.x - (rect.x + rect.w));
+		if (i == from || distance < -1) {
+			continue;
+		}
+		// Boxes next to this one come before those off to a side.
+		const float aside = vertical ? std::max({0.f, rect.x - (origin.x + origin.w), origin.x - (rect.x + rect.w)})
+									 : std::max({0.f, rect.y - (origin.y + origin.h), origin.y - (rect.y + rect.h)});
+		const float offset = vertical ? std::abs(rect.x - origin.x) : std::abs(rect.y - origin.y);
+		const float score = distance + aside * 4 + offset * .1f;
+		if (score < bestScore) {
+			bestScore = score;
+			best = i;
+		}
+	}
+	return best;
 }
 
 inline int ArtworkUploadRows(int width, int height, int nextRow, size_t budget) {
@@ -98,7 +114,7 @@ struct LibraryGrid {
 // `columns` wide icons fit side by side. Box art is narrower, so more of it does. The two never share a page:
 // where the shape changes, a new page starts.
 inline LibraryGrid LayoutLibraryGrid(const std::vector<bool> &wide, int columns, int rows, float titleHeight) {
-	constexpr float left = 40, top = 84, areaWidth = 1200, areaHeight = 588, columnGap = 24, rowGap = 14;
+	constexpr float left = 60, top = 104, areaWidth = 1160, areaHeight = 540, columnGap = 24, rowGap = 12;
 	const int count = (int)wide.size();
 	LibraryGrid grid;
 	if (!count || columns <= 0 || rows <= 0) {
@@ -116,7 +132,7 @@ inline LibraryGrid LayoutLibraryGrid(const std::vector<bool> &wide, int columns,
 		const int perRow = icons ? columns : std::max(1, (int)((areaWidth + columnGap) / (width + columnGap)));
 		// What is left over a full row goes between its cards, unless that would pull them apart.
 		const float room = perRow > 1 ? (areaWidth - perRow * (width + columnGap) + columnGap) / (perRow - 1) : 0;
-		const float gap = columnGap + (room <= 14 ? room : 0);
+		const float gap = columnGap + (room <= 24 ? room : 0);
 		const float x = left + (areaWidth - perRow * (width + gap) + gap) / 2;
 		const float pitch = height + titleHeight + rowGap;
 		const int firstRow = (grid.rowCount + rows - 1) / rows * rows, rowCount = (end - begin + perRow - 1) / perRow;
@@ -198,7 +214,7 @@ inline float SliderValue(float value, float minimum, float maximum, float step) 
 }
 
 // Only settings with a working Switch consumer belong in the SDL frontend, the ones used most first.
-// A key starting with '>' opens that page.
+// A key starting with '>' opens that page, and "-" starts a new group.
 inline const std::vector<std::string_view> &LauncherSettingKeys(std::string_view section) {
 	static const std::map<std::string_view, std::vector<std::string_view>> pages{
 		{"CPU",
@@ -206,7 +222,7 @@ inline const std::vector<std::string_view> &LauncherSettingKeys(std::string_view
 		  "RewindSnapshotInterval", "EnablePlugins", "CacheFullIsoInRam", "IOTimingMethod", "ForceLagSync2", "CPUCore"}},
 		{"Speed", {"AltSpeedPercent", "AltSpeedPercent2", "AnalogAltSpeedPercent"}},
 		{"Graphics",
-		 {"GraphicsBackend", "InternalResolution", "VerticalSync", ">DisplayLayout", "FrameSkip", "AutoFrameSkip", "LimitFrameRateTo30",
+		 {"GraphicsBackend", "InternalResolution", "VerticalSync", ">DisplayLayout", "-", "FrameSkip", "AutoFrameSkip", "LimitFrameRateTo30",
 		  "TextureFiltering", "AnisotropyLevel", "MultiSampleLevel", ">Textures", ">GraphicsAdvanced"}},
 		{"GraphicsAdvanced",
 		 {">Performance", ">Shaders", "ReplaceTextures", "ReplacementTextureLoadSpeed", "Smart2DTexFiltering", "RenderDuplicateFrames",

@@ -20,6 +20,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include "Common/File/Path.h"
 #include "Common/UI/UIScreen.h"
@@ -30,6 +31,13 @@
 #include "UI/Screen.h"
 #include "UI/GameInfoCache.h"
 
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+namespace SwitchUI {
+struct MenuItem;
+class StateCard;
+}
+#endif
+
 class GamePauseScreen : public UIBaseDialogScreen, protected ControlListener {
 public:
 	GamePauseScreen(const Path &filename, bool bootPending);
@@ -39,6 +47,9 @@ public:
 	void sendMessage(UIMessage message, const char *value) override;
 
 	const char *tag() const override { return "GamePause"; }
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+	bool key(const KeyInput &key) override;
+#endif
 
 	InputMode PassInputToMapper() const override {
 		return InputMode::ImDebuggerToggle;
@@ -52,6 +63,9 @@ protected:
 		return ViewLayoutMode::ApplyInsets;
 	}
 	bool ReserveHiddenNavBar() const override { return true; }
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+	bool LimitContentArea() const override { return false; }
+#endif
 	void OnVKey(VirtKey virtualKeyCode, bool down) override;
 
 private:
@@ -92,8 +106,18 @@ private:
 
 	bool bootPending_ = false;
 
-#if PPSSPP_PLATFORM(SWITCH)
-	bool frameGenerationEnabled_ = false;
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+	void CreateMainPage();
+	void CreateStatesPage();
+	void ShowStatesPage(bool show);
+	std::vector<SwitchUI::MenuItem> CreateMenuItems();
+	void LoadSlot(int slot);
+	void SaveSlot(int slot);
+	void DeleteSlot(int slot);
+
+	SwitchUI::StateCard *stateCard_ = nullptr;
+	bool showStates_ = false;
+	bool opened_ = false;
 #endif
 
 	std::string saveStatePrefix_;

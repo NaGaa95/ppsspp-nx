@@ -37,6 +37,10 @@ public:
 		AddTab(tag, title, ImageID::invalid(), createCallback, flags);
 	}
 	void CreateViews() override;
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+	bool LimitContentArea() const override { return false; }
+	bool key(const KeyInput &key) override;
+#endif
 
 protected:
 	// Load data and define your tabs here.

@@ -11,5 +11,6 @@
 #include <vector>
 
 void SwitchForwarder_SetExecutablePath(std::string path);
+// Puts a shortcut on the HOME Menu that starts a game, or PPSSPP itself if gamePath is empty.
 bool SwitchForwarder_Create(const std::string &gamePath, const std::string &name, const std::string &author,
 							const std::vector<uint8_t> &iconData, std::string *error);

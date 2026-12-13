@@ -1140,8 +1140,8 @@ Result install_forwarder(const std::string &gamePath, const std::string &name, c
 	std::string launchPath = gamePath;
 	if (!launchPath.empty() && launchPath.front() == '/')
 		launchPath.insert(0, "sdmc:");
-	const std::string args = "\"" + nroPath + "\" \"" + launchPath + "\"";
-	if (launchPath.empty() || launchPath.find_first_of("\"\r\n") != std::string::npos || nroPath.size() + args.size() + 2 > 2046)
+	const std::string args = "\"" + nroPath + "\"" + (launchPath.empty() ? "" : " \"" + launchPath + "\"");
+	if (launchPath.find_first_of("\"\r\n") != std::string::npos || nroPath.size() + args.size() + 2 > 2046)
 		return kForwarderIoError;
 
 	const u64 tid = makeForwarderTitleId("ppsspp-forwarder:" + launchPath);
@@ -1278,12 +1278,12 @@ bool SwitchForwarder_Create(const std::string &gamePath, const std::string &name
 		*error = "HOME menu shortcuts are not available on the Switch 2.";
 	return false;
 #else
-	if (gamePath.empty() || gamePath.size() >= FS_MAX_PATH || gamePath.find_first_of("\"\r\n") != std::string::npos) {
+	if (gamePath.size() >= FS_MAX_PATH || gamePath.find_first_of("\"\r\n") != std::string::npos) {
 		if (error)
 			*error = "The game path cannot be used by a forwarder.";
 		return false;
 	}
-	const std::string launchTarget = SwitchLibrary::MakeForwarderTarget(Path(gamePath));
+	const std::string launchTarget = gamePath.empty() ? std::string() : SwitchLibrary::MakeForwarderTarget(Path(gamePath));
 
 	std::vector<u8> nso;
 	std::vector<u8> npdm;

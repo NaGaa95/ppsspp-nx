@@ -447,14 +447,14 @@ void ScreenManager::push(Screen *screen, int layerFlags) {
 		layerFlags |= LAYER_TRANSPARENT;
 	}
 
-	// Release touches and unfocus.
-	UI::SetFocusedView(nullptr, UI::FocusFlags::CAUSE_SCREEN_CHANGE);
-
 	Layer layer = {screen, layerFlags};
 
 	if (!stack_.empty()) {
 		stack_.back().screen->focusChanged(ScreenFocusChange::FOCUS_LOST_TOP);
 	}
+
+	// Release touches and unfocus.
+	UI::SetFocusedView(nullptr, UI::FocusFlags::CAUSE_SCREEN_CHANGE);
 
 	if (nextStack_.empty()) {
 		layer.screen->focusChanged(ScreenFocusChange::FOCUS_BECAME_TOP);

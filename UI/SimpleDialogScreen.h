@@ -69,6 +69,9 @@ public:
 	virtual std::string_view GetTitle() const { return ""; }
 	virtual ImageID GetTitleIcon() const { return ImageID::invalid(); }  // Shown between the back button and the title.
 	virtual float SettingsWidth() const { return 350.0f; }
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+	bool LimitContentArea() const override { return false; }
+#endif
 
 protected:
 	ViewLayoutMode LayoutMode() const override;

@@ -205,10 +205,20 @@ Clickable::Clickable(LayoutParams *layoutParams)
 }
 
 void View::DrawFocusOutline(UIContext &dc, float radius) const {
-	dc.Draw()->DrawRoundRect(bounds_, radius, dc.GetTheme().itemFocusedStyle.background.color, RoundRectStyle::OutlineThin, roundCorners_);
+	const RoundCorners corners = dc.GetTheme().gamepadItems ? RoundCorners::All : roundCorners_;
+	dc.Draw()->DrawRoundRect(bounds_, radius, dc.GetTheme().itemFocusedStyle.background.color, RoundRectStyle::OutlineThin, corners);
+}
+
+void DrawSwitch(UIContext &dc, const Bounds &bounds, float position, uint32_t onColor, float alpha) {
+	const Theme &theme = dc.GetTheme();
+	dc.Draw()->DrawRoundRect(bounds, bounds.h * 0.5f, alphaMul(colorBlend(onColor, theme.switchOffColor, position), alpha));
+	const float knob = bounds.h * 0.5f - 4.0f;
+	const float x = bounds.x + bounds.h * 0.5f + (bounds.w - bounds.h) * position;
+	dc.Draw()->DrawRoundRect(Bounds::FromCenter(x, bounds.centerY(), knob), knob, alphaMul(theme.switchKnobColor, alpha));
 }
 
 void Clickable::DrawBG(UIContext &dc, const Style &style, float radius) {
+	const RoundCorners corners = dc.GetTheme().gamepadItems && (HasFocus() || down_) ? RoundCorners::All : roundCorners_;
 	if (style.background.type == DRAW_SOLID_COLOR) {
 		if (time_now_d() - bgColorLast_ >= 0.25f) {
 			bgColor_->Reset(style.background.color);
@@ -216,12 +226,12 @@ void Clickable::DrawBG(UIContext &dc, const Style &style, float radius) {
 			bgColor_->Divert(style.background.color, down_ ? 0.05f : 0.1f);
 		}
 		bgColorLast_ = time_now_d();
-		dc.FillRoundRect(Drawable(bgColor_->CurrentValue()), bounds_, radius, roundCorners_);
+		dc.FillRoundRect(Drawable(bgColor_->CurrentValue()), bounds_, radius, corners);
 	} else {
-		dc.FillRoundRect(style.background, bounds_, radius, roundCorners_);
+		dc.FillRoundRect(style.background, bounds_, radius, corners);
 	}
 	if (highlighted_) {
-		dc.Draw()->DrawRoundRect(bounds_, radius, 0xFFFFFFFF, RoundRectStyle::OutlineThin, roundCorners_);
+		dc.Draw()->DrawRoundRect(bounds_, radius, 0xFFFFFFFF, RoundRectStyle::OutlineThin, corners);
 	}
 	// Disabled items can be focused (to read them), but keep their disabled background.
 	if (HasFocus() && !IsEnabled()) {
@@ -239,7 +249,8 @@ void Clickable::ClickInternal() {
 };
 
 void Clickable::FocusChanged(FocusFlags focusFlags) {
-	if (focusFlags & FocusFlags::LOST_FOCUS) {
+	// The first touch takes the focus away from everything, but can be a click on this.
+	if ((focusFlags & FocusFlags::LOST_FOCUS) && !(focusFlags & FocusFlags::CAUSE_KB_FOCUS_DISABLED)) {
 		down_ = false;
 		dragging_ = false;
 	}
@@ -561,8 +572,12 @@ void Choice::MeasureWithTextPadding(const UIContext &dc, MeasureSpec horiz, cons
 
 void Choice::Draw(UIContext &dc) {
 	Style style = dc.GetTheme().itemStyle;
+	if (tileColor_) {
+		style.background = Drawable(tileColor_);
+	}
 	if (HasFocus()) style = dc.GetTheme().itemFocusedStyle;
-	if (down_) style = dc.GetTheme().itemDownStyle;
+	// The selected tab shows it when it has focus, too.
+	if (down_ && !(dc.GetTheme().gamepadItems && IsSticky() && HasFocus())) style = dc.GetTheme().itemDownStyle;
 	if (!IsEnabled()) style = dc.GetTheme().itemDisabledStyle;
 
 	DrawBG(dc, style, dc.GetTheme().choiceRoundRadius);
@@ -581,7 +596,8 @@ void Choice::Draw(UIContext &dc) {
 
 		if (image_.isValid()) {
 			// TODO: Use scale rotation and flip here as well (DrawImageRotated is always ALIGN_CENTER for now)
-			dc.Draw()->DrawImage(image_, bounds.x + paddingLeft * 0.5f, bounds.centerY(), 1.0f, style.fgColor, ALIGN_CENTER);
+			const uint32_t iconColor = iconColor_ && !HasFocus() && IsEnabled() ? iconColor_ : style.fgColor;
+			dc.Draw()->DrawImage(image_, bounds.x + paddingLeft * 0.5f, bounds.centerY(), 1.0f, iconColor, ALIGN_CENTER);
 		}
 
 		float availWidth = bounds.w - (paddingLeft + paddingRight + textPadding_.horiz());
@@ -593,6 +609,12 @@ void Choice::Draw(UIContext &dc) {
 		} else {
 			if (rightIconImage_.isValid()) {
 				uint32_t col = rightIconKeepColor_ ? 0xffffffff : style.fgColor; // Don't apply theme to gold icon
+				float scale = rightIconScale_;
+				if (dc.GetTheme().gamepadItems && rightIconImage_ == ImageID("I_CHEVRON_RIGHT")) {
+					// The size of the arrows next to values, and visible on the focused item.
+					col = style.fgColor;
+					scale = 0.6f;
+				}
 
 				float iconX = bounds.x2() - paddingRight + ITEM_HEIGHT * 0.5f;
 
@@ -600,7 +622,7 @@ void Choice::Draw(UIContext &dc) {
 					Bounds b = Bounds::FromCenter(iconX, bounds.centerY(), bounds.h * 0.4f);
 					DrawIconShine(dc, b.Inset(5.0f, 5.0f), 0.65f, false);
 				}
-				dc.Draw()->DrawImageRotated(rightIconImage_, iconX, bounds.centerY(), rightIconScale_, rightIconRot_, col, rightIconFlipH_);
+				dc.Draw()->DrawImageRotated(rightIconImage_, iconX, bounds.centerY(), scale, rightIconRot_, col, rightIconFlipH_);
 			}
 			dc.DrawTextRectSqueeze(dc.GetTheme().uiFont, text_, textBounds, style.fgColor, ALIGN_VCENTER | FLAG_WRAP_TEXT | drawTextFlags_);
 		}
@@ -702,6 +724,10 @@ void ItemHeader::Draw(UIContext &dc) {
 
 	const UI::Style &style = dc.GetTheme().itemStyle;
 	dc.FillRoundRect(style.background, bounds_, dc.GetTheme().choiceRoundRadius, roundCorners_);
+	if (dc.GetTheme().gamepadItems) {
+		dc.DrawText(fontStyle, text_, bounds_.x + 12, bounds_.centerY() + 2, dc.GetTheme().headerStyle.fgColor, ALIGN_LEFT | ALIGN_VCENTER);
+		return;
+	}
 	dc.DrawText(fontStyle, text_, bounds_.x + 12, bounds_.centerY(), style.fgColor, ALIGN_LEFT | ALIGN_VCENTER);
 	dc.Draw()->DrawImageCenterTexel(dc.GetTheme().whiteImage, bounds_.x, bounds_.y2()-2, bounds_.x2(), bounds_.y2(), style.fgColor);
 }
@@ -844,6 +870,9 @@ void BorderView::GetContentDimensionsBySpec(const UIContext &dc, MeasureSpec hor
 	h = (borderFlags_ & BORDER_HORIZ) != 0 ? bounds.h : 0;
 }
 
+static constexpr float SWITCH_WIDTH = 56.0f;
+static constexpr float SWITCH_HEIGHT = 30.0f;
+
 void CheckBox::Toggle() {
 	if (toggle_) {
 		*toggle_ = !(*toggle_);
@@ -904,8 +933,11 @@ void CheckBox::Draw(UIContext &dc) {
 
 	DrawBG(dc, style, dc.GetTheme().choiceRoundRadius);
 
-	float imageW, imageH;
-	dc.Draw()->MeasureImage(image, &imageW, &imageH);
+	const bool drawSwitch = dc.GetTheme().gamepadItems && !imageID_.isValid();
+	float imageW = SWITCH_WIDTH, imageH = SWITCH_HEIGHT;
+	if (!drawSwitch) {
+		dc.Draw()->MeasureImage(image, &imageW, &imageH);
+	}
 
 	const int paddingX = 12;
 	// Padding right of the checkbox image too.
@@ -916,7 +948,12 @@ void CheckBox::Draw(UIContext &dc) {
 		Bounds textBounds(bounds.x + paddingX, bounds.y, availWidth, bounds.h);
 		dc.DrawTextRectSqueeze(dc.GetTheme().uiFont, text_, textBounds, style.fgColor, ALIGN_VCENTER | FLAG_WRAP_TEXT);
 	}
-	dc.Draw()->DrawImage(image, bounds.x2() - paddingX, bounds.centerY(), 1.0f, style.fgColor, ALIGN_RIGHT | ALIGN_VCENTER);
+	if (drawSwitch) {
+		const Bounds switchBounds(bounds.x2() - paddingX - SWITCH_WIDTH, bounds.centerY() - SWITCH_HEIGHT * 0.5f, SWITCH_WIDTH, SWITCH_HEIGHT);
+		DrawSwitch(dc, switchBounds, Toggled() ? 1.0f : 0.0f, dc.GetTheme().switchOnColor, IsEnabled() ? 1.0f : 0.4f);
+	} else {
+		dc.Draw()->DrawImage(image, bounds.x2() - paddingX, bounds.centerY(), 1.0f, style.fgColor, ALIGN_RIGHT | ALIGN_VCENTER);
+	}
 	DrawHint(dc, style);
 	dc.SetFontScale(1.0f, 1.0f);
 }
@@ -940,8 +977,10 @@ void CheckBox::GetContentDimensionsBySpec(const UIContext &dc, MeasureSpec horiz
 		image = imageID_;
 	}
 
-	float imageW, imageH;
-	dc.Draw()->MeasureImage(image, &imageW, &imageH);
+	float imageW = SWITCH_WIDTH, imageH = SWITCH_HEIGHT;
+	if (!dc.GetTheme().gamepadItems || imageID_.isValid()) {
+		dc.Draw()->MeasureImage(image, &imageW, &imageH);
+	}
 
 	const int paddingX = 12;
 

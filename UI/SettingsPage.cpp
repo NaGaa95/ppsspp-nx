@@ -425,6 +425,12 @@ static UI::View *CreateSettingView(const SettingItem &item, I18NCat pageCat, UI:
 			choice->SetIconRight(ImageID("I_CHEVRON_RIGHT"));
 		}
 	}
+	if (item.ptr == &g_Config.iGPUBackend || item.ptr == &g_Config.iInflightFrames || item.ptr == &g_Config.iPSPModel) {
+		// These ask something after each change.
+		if (UI::AbstractChoiceWithValueDisplay *choice = dynamic_cast<UI::AbstractChoiceWithValueDisplay *>(view)) {
+			choice->SetSteppable(false);
+		}
+	}
 	if (!item.hint.empty()) {
 		if (UI::ClickableItem *clickable = dynamic_cast<UI::ClickableItem *>(view)) {
 			clickable->SetHintText(item.hint.Translate(pageCat));

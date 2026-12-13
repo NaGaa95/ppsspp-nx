@@ -12,9 +12,7 @@
 #include "Common/UI/Context.h"
 #include "UI/TabbedDialogScreen.h"
 #if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
-#include "UI/SwitchUIStyle.h"
-#include "Common/SwitchUIColors.h"
-#include "UI/GameInfoCache.h"
+#include "UI/SwitchQuickMenu.h"
 #endif
 
 UITabbedBaseDialogScreen::UITabbedBaseDialogScreen(const Path &gamePath, int *currentTabSetting, TabDialogFlags flags)
@@ -93,27 +91,15 @@ void UITabbedBaseDialogScreen::CreateViews() {
 		if (flags_ & TabDialogFlags::VerticalShowIcons) {
 			tabHolderFlags |= TabHolderFlags::VerticalShowIcons;
 		}
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+		tabHolder_ = new TabHolder(ORIENT_VERTICAL, 280, tabHolderFlags | TabHolderFlags::Tiles, nullptr, nullptr);
+		CreateExtraButtons(tabHolder_->Container(), 10);
+		root_ = SwitchUI::TabbedPage(this, gamePath_, tabHolder_);
+#else
 		tabHolder_ = new TabHolder(ORIENT_VERTICAL, 300, tabHolderFlags, nullptr, nullptr);
 		tabHolder_->SetPadding(UI::Margins(12, 0, 0, 0));
 		CreateExtraButtons(tabHolder_->Container(), 10);
 		tabHolder_->AddBack(this);
-#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
-		auto *frame = new LinearLayout(ORIENT_VERTICAL, new LayoutParams(FILL_PARENT, FILL_PARENT));
-		frame->SetPadding(Margins(26, 4, 26, 8));
-		frame->SetSpacing(12);
-		std::string gameTitle;
-		if (!gamePath_.empty()) {
-			gameTitle = g_gameInfoCache->GetInfo(nullptr, gamePath_, GameInfoFlags::PARAM_SFO)->GetTitle();
-		}
-		frame->Add(SwitchUI::Header(gamePath_, gameTitle.empty() ? std::string(GetI18NCategory(I18NCat::DIALOG)->T("Settings")) : gameTitle,
-			GetI18NCategory(I18NCat::PAUSE)->T("Game Settings")));
-		tabHolder_->ReplaceLayoutParams(new LinearLayoutParams(FILL_PARENT, FILL_PARENT, 1.0f));
-		tabHolder_->SetBG(Drawable(SwitchUI::PANEL));
-		frame->Add(tabHolder_);
-		tabHolder_->EnablePaneNavigation(frame);
-		frame->Add(SwitchUI::Footer(false, true));
-		root_ = frame;
-#else
 		root_ = tabHolder_;
 #endif
 	}
@@ -150,7 +136,23 @@ void UITabbedBaseDialogScreen::CreateViews() {
 	} else {
 		tabHolder_->EnsureTab(tabHolder_->GetCurrentTab());
 	}
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+	if (!portrait) {
+		SwitchUI::StyleTabs(root_, tabHolder_);
+	}
+#endif
 }
+
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+bool UITabbedBaseDialogScreen::key(const KeyInput &key) {
+	// From a page back to the tabs, and only then out.
+	if (!ignoreInput_ && (key.flags & KeyInputFlags::DOWN) && !(key.flags & KeyInputFlags::IS_REPEAT) && UI::IsEscapeKey(key) && tabHolder_ && tabHolder_->FocusCurrentTab()) {
+		UI::PlayUISound(UI::UISound::BACK);
+		return true;
+	}
+	return UIBaseDialogScreen::key(key);
+}
+#endif
 
 void UITabbedBaseDialogScreen::EnsureTabs() {
 	_dbg_assert_(tabHolder_);

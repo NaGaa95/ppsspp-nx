@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <sstream>
 #include <cstring>
 
@@ -450,7 +451,17 @@ void PopupMultiChoice::HandleClick(UI::EventParams &e) {
 }
 
 void PopupMultiChoice::Update() {
+	AbstractChoiceWithValueDisplay::Update();
 	UpdateText();
+}
+
+void PopupMultiChoice::Step(int direction) {
+	int index = *value_ - minVal_;
+	do {
+		index = (index + direction + numChoices_) % numChoices_;
+	} while (IsChoiceHidden(index));
+	restoreFocus_ = false;
+	ChoiceCallback(index);
 }
 
 std::string_view PopupMultiChoice::TranslateChoice(int index) const {
@@ -664,6 +675,48 @@ static int NextStep(int value, int step, int dir) {
 		return below == value ? value - step : below;
 	}
 	return below + step;
+}
+
+void PopupSliderChoice::Step(int direction) {
+	int value = *value_;
+	if (numFixedChoices_) {
+		int index = 0;
+		while (index < (int)numFixedChoices_ - 1 && fixedChoices_[index] < value) {
+			index++;
+		}
+		value = fixedChoices_[std::clamp(index + direction, 0, (int)numFixedChoices_ - 1)];
+	} else if (!negativeLabel_.empty() && value <= std::max(minValue_, 0) && direction < 0) {
+		value = -1;
+	} else {
+		value = std::clamp(NextStep(value, step_, direction), minValue_, maxValue_);
+	}
+	if (value == *value_) {
+		return;
+	}
+	*value_ = value;
+	EventParams e{};
+	e.v = this;
+	e.a = value;
+	OnChange.Trigger(e);
+}
+
+int PopupSliderChoice::NumSteps() const {
+	return numFixedChoices_ ? (int)numFixedChoices_ : (maxValue_ - minValue_) / std::max(step_, 1);
+}
+
+void PopupSliderChoiceFloat::Step(int direction) {
+	const float value = std::clamp((roundf(*value_ / step_) + direction) * step_, minValue_, maxValue_);
+	if (value == *value_) {
+		return;
+	}
+	*value_ = value;
+	EventParams e{};
+	e.v = this;
+	OnChange.Trigger(e);
+}
+
+int PopupSliderChoiceFloat::NumSteps() const {
+	return (int)((maxValue_ - minValue_) / step_);
 }
 
 void SliderPopupScreen::OnDecrease(EventParams &params) {
@@ -1117,6 +1170,60 @@ void TextEditPopupScreen::OnCompleted(DialogResult result) {
 	}
 }
 
+static constexpr float ARROW_WIDTH = 36.0f;
+// So the arrows stay in place between short values.
+static float MinSteppedWidth(float itemWidth) {
+	return std::min(itemWidth * 0.12f, 96.0f);
+}
+
+bool AbstractChoiceWithValueDisplay::ShowsArrows(const UIContext &dc) const {
+	return dc.GetTheme().gamepadItems && steppable_ && CanStep() && ShowsTitle() && IsEnabled();
+}
+
+bool AbstractChoiceWithValueDisplay::Key(const KeyInput &key) {
+	const bool left = key.keyCode == NKCODE_DPAD_LEFT;
+	if (stepping_ && HasFocus() && IsDPadKey(key) && (left || key.keyCode == NKCODE_DPAD_RIGHT)) {
+		if (key.flags & KeyInputFlags::UP) {
+			repeat_.Stop();
+		} else if (!(key.flags & KeyInputFlags::IS_REPEAT) && !repeat_.IsHeld(key.keyCode)) {
+			PlayUISound(UISound::SELECT);
+			Step(left ? -1 : 1);
+			repeat_.Start(key.keyCode);
+		}
+		return true;
+	}
+	return Choice::Key(key);
+}
+
+void AbstractChoiceWithValueDisplay::Update() {
+	Choice::Update();
+	if (!stepping_ || !HasFocus()) {
+		repeat_.Stop();
+	}
+	for (int steps = repeat_.Update(NumSteps()); steps > 0; steps--) {
+		Step(repeat_.IsHeld(NKCODE_DPAD_LEFT) ? -1 : 1);
+	}
+}
+
+bool AbstractChoiceWithValueDisplay::Touch(const TouchInput &input) {
+	touchX_ = input.x;
+	touching_ = true;
+	const bool result = Choice::Touch(input);
+	touching_ = false;
+	return result;
+}
+
+void AbstractChoiceWithValueDisplay::ClickInternal() {
+	for (int i = 0; i < 2; i++) {
+		if (stepping_ && touching_ && touchX_ >= arrows_[i].x && touchX_ < arrows_[i].x2()) {
+			PlayUISound(UISound::SELECT);
+			Step(i == 0 ? -1 : 1);
+			return;
+		}
+	}
+	Choice::ClickInternal();
+}
+
 void AbstractChoiceWithValueDisplay::GetContentDimensionsBySpec(const UIContext &dc, MeasureSpec horiz, MeasureSpec vert, float &w, float &h) const {
 	bool shadow;
 	const std::string valueText = DisplayedValueText(&shadow);
@@ -1130,6 +1237,10 @@ void AbstractChoiceWithValueDisplay::GetContentDimensionsBySpec(const UIContext 
 
 	float valueW, valueH;
 	dc.MeasureTextRect(dc.GetTheme().uiFont, scale, scale, valueText, availWidth, &valueW, &valueH, ALIGN_RIGHT | ALIGN_VCENTER | FLAG_WRAP_TEXT);
+
+	if (ShowsArrows(dc)) {
+		valueW = std::max(valueW, MinSteppedWidth(horiz.size)) + ARROW_WIDTH * 2.0f;
+	}
 
 	// Leave the label the room Draw will, rather than going by textPadding_, which only Draw sets and so
 	// is stale (or still zero) for a choice that hasn't been drawn at this width yet, like one scrolled out of view.
@@ -1149,6 +1260,7 @@ void AbstractChoiceWithValueDisplay::GetContentDimensionsBySpec(const UIContext 
 }
 
 void AbstractChoiceWithValueDisplay::Draw(UIContext &dc) {
+	stepping_ = ShowsArrows(dc);
 	Style style = dc.GetTheme().itemStyle;
 	if (HasFocus()) {
 		style = dc.GetTheme().itemFocusedStyle;
@@ -1176,7 +1288,11 @@ void AbstractChoiceWithValueDisplay::Draw(UIContext &dc) {
 
 		float w, h;
 		dc.MeasureTextRect(dc.GetTheme().uiFont, scale, scale, valueText, availWidth, &w, &h, ALIGN_RIGHT | ALIGN_VCENTER | FLAG_WRAP_TEXT);
-		textPadding_.right = w + paddingX;
+		const float arrowWidth = stepping_ ? ARROW_WIDTH : 0.0f;
+		if (stepping_) {
+			w = std::max(w, MinSteppedWidth(bounds_.w));
+		}
+		textPadding_.right = w + arrowWidth * 2.0f + paddingX;
 
 		Choice::Draw(dc);
 		const Bounds bounds = ContentBounds();
@@ -1185,9 +1301,15 @@ void AbstractChoiceWithValueDisplay::Draw(UIContext &dc) {
 			imagePadding = bounds.h;
 		}
 		dc.SetFontScale(scale, scale);
-		Bounds valueBounds(bounds.x2() - textPadding_.right - imagePadding, bounds.y, w, bounds.h);
-		dc.DrawTextRect(dc.GetTheme().uiFont, valueText, valueBounds,color, ALIGN_RIGHT | ALIGN_VCENTER | FLAG_WRAP_TEXT);
+		Bounds valueBounds(bounds.x2() - textPadding_.right + arrowWidth - imagePadding, bounds.y, w, bounds.h);
+		dc.DrawTextRect(dc.GetTheme().uiFont, valueText, valueBounds,color, (stepping_ ? ALIGN_HCENTER : ALIGN_RIGHT) | ALIGN_VCENTER | FLAG_WRAP_TEXT);
 		dc.SetFontScale(1.0f, 1.0f);
+		if (stepping_) {
+			arrows_[0] = Bounds(valueBounds.x - arrowWidth, bounds.y, arrowWidth, bounds.h);
+			arrows_[1] = Bounds(valueBounds.x2(), bounds.y, arrowWidth, bounds.h);
+			dc.Draw()->DrawImage(ImageID("I_CHEVRON_LEFT"), arrows_[0].centerX(), bounds.centerY(), 0.6f, color, ALIGN_CENTER);
+			dc.Draw()->DrawImage(ImageID("I_CHEVRON_RIGHT"), arrows_[1].centerX(), bounds.centerY(), 0.6f, color, ALIGN_CENTER);
+		}
 	} else {
 		Choice::Draw(dc);
 		const Bounds bounds = ContentBounds();

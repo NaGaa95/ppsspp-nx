@@ -86,7 +86,27 @@ static const ImageMeta g_uiImageIDs[] = {
 	{"I_LARGE_LIST", false},
 	{"I_LOGO", false},
 #if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
-	{"I_LSFG_LOGO", false},
+	{"I_QM_PLAY", false},
+	{"I_QM_SAVE", false},
+	{"I_QM_SETTINGS", false},
+	{"I_QM_DISPLAY", false},
+	{"I_QM_SOUND", false},
+	{"I_QM_PAD", false},
+	{"I_QM_NETWORK", false},
+	{"I_QM_SYSTEM", false},
+	{"I_QM_CUP", false},
+	{"I_QM_CHEATS", false},
+	{"I_QM_EXIT", false},
+	{"I_QM_FRAMES", false},
+	{"I_QM_UNDO", false},
+	{"I_QM_REWIND", false},
+	{"I_QM_DELETE", false},
+	{"I_QM_LAYOUT", false},
+	{"I_QM_DISC", false},
+	{"I_QM_INFO", false},
+	{"I_QM_PLAYERS", false},
+	{"I_QM_BACK", false},
+	{"I_QM_BEHIND", false},
 #endif
 	{"I_ICON", false},
 	{"I_ICON_GOLD", false},
@@ -459,6 +479,11 @@ static bool GenerateUIAtlasImage(Atlas *atlas, float dpiScale, Image *dest, int 
 		ShowMissingUIImagesError("ui_images/images.svg");
 		return false;
 	}
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+	if (!RasterizeSVG("launcher/quick_menu.svg", dpiScale, maxTextureSize, imageIDs, imageCount, &images)) {
+		ShowMissingUIImagesError("launcher/quick_menu.svg");
+	}
+#endif
 	// Without buttons.svg we still build the atlas, with the button images empty (or from an old images.svg that
 	// still has them). Failing here would leave the UI with no atlas at all.
 	bool buttonsLoaded = false;
@@ -519,11 +544,6 @@ static bool GenerateUIAtlasImage(Atlas *atlas, float dpiScale, Image *dest, int 
 			GenerateRoundRectCorner(img, imageIDs[i].cornerRadius, imageIDs[i].cornerThickness, dpiScale);
 		} else {
 			std::string name = "ui_images/";
-#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
-			if (imageIDs[i].id == "I_LSFG_LOGO") {
-				name = "launcher/";
-			}
-#endif
 			std::string pngName = PNGNameFromID(imageIDs[i].id);
 			name.append(pngName);
 			bool success = img.LoadPNG(name.c_str());

@@ -47,9 +47,7 @@ public:
 	// Wider content is centered at this width. 0 for no limit.
 	virtual float MaxContentWidth() const { return 0.0f; }
 
-	virtual void focusChanged(ScreenFocusChange focusChange) override {
-		Screen::focusChanged(focusChange);
-	}
+	virtual void focusChanged(ScreenFocusChange focusChange) override;
 
 	virtual bool AllowKeyboardNavigation() const { return true; }
 
@@ -83,8 +81,12 @@ protected:
 	virtual void DrawForeground(UIContext &ui) {}
 
 	void DoRecreateViews();
+	void RestoreFocus();
 
 	bool recreateViews_ = true;
+	// Which view had focus before another screen went on top, to give it back.
+	UI::PersistMap focusUnderneath_;
+	bool restoreFocus_ = false;
 	DeviceOrientation lastOrientation_ = DeviceOrientation::Landscape;
 	ViewLayoutMode lastLayoutMode_ = ViewLayoutMode::ApplyInsets;
 };
