@@ -684,7 +684,6 @@ private:
 	bool updateAvailable_ = false;
 	bool showRegions_ = true;
 	std::array<SDL_FRect, 3> tabRects_{};
-	SDL_FRect xmbRect_{};
 	Path xmbPath_;
 	AppletOperationMode operationMode_ = AppletOperationMode_Handheld;
 	bool classic_ = false;
@@ -1126,18 +1125,16 @@ void Launcher::RemoteDiscs() {
 }
 
 void Launcher::LoadAtlasArt() {
-	for (const char *id : {"I_LOGO", "I_XMB"}) {
-		Image image;
-		if (!RasterizeSVGImage("ui_images/images.svg", id, fontScale_, &image)) {
-			ERROR_LOG(Log::System, "Could not load %s", id);
-			continue;
-		}
-		SDL_Texture *texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, image.width(), image.height());
-		if (texture) {
-			SDL_UpdateTexture(texture, nullptr, image.data(), image.width() * 4);
-			SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
-			atlasArt_[id] = texture;
-		}
+	Image image;
+	if (!RasterizeSVGImage("ui_images/images.svg", "I_LOGO", fontScale_, &image)) {
+		ERROR_LOG(Log::System, "Could not load the PPSSPP logo");
+		return;
+	}
+	SDL_Texture *texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, image.width(), image.height());
+	if (texture) {
+		SDL_UpdateTexture(texture, nullptr, image.data(), image.width() * 4);
+		SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+		atlasArt_["I_LOGO"] = texture;
 	}
 }
 
@@ -1992,9 +1989,6 @@ void Launcher::Flag(GameRegion region, float x, float y) {
 		for (int i = 0; i < 12; ++i) {
 			Fill(x + 17 + std::cos(i * 6.2831853f / 12) * 8, y + 11 + std::sin(i * 6.2831853f / 12) * 8, 2, 2, {255, 213, 48, 255});
 		}
-	} else if (region == GameRegion::VSH) {
-		Fill(x, y, 36, 24, {28, 86, 134, 255});
-		Center(x + 18, y + 3, "XMB", 14);
 	} else {
 		Fill(x, y, 36, 24, {45, 55, 75, 255});
 		const char *code = region == GameRegion::KOREA		? "KR"
@@ -2503,9 +2497,6 @@ void Launcher::LoadLibrary() {
 		game.key = ArtKey(path);
 		const std::string vshTitle = GetVSHTitle(path);
 		game.title = vshTitle.empty() ? path.GetFilename() : vshTitle;
-		if (!vshTitle.empty()) {
-			game.region = GameRegion::VSH;
-		}
 		game.info = g_gameInfoCache->TryGetInfo(path, GameInfoFlags::PARAM_SFO, nullptr, TaskPriority::LOW);
 		ini_.GetOrCreateSection("Aliases")->Get(game.key, &game.title);
 		games_.push_back(std::move(game));
@@ -2867,7 +2858,7 @@ void Launcher::Cover(Entry &entry, SDL_FRect rect, bool selected) {
 	} else {
 		Center(rect.x + rect.w / 2, rect.y + rect.h / 2 - 20, "PSP", 32);
 	}
-	if (showRegions_) {
+	if (showRegions_ && entry.region != GameRegion::VSH) {
 		Flag(entry.region, rect.x + 8, rect.y + 8);
 	}
 	if (favorites_.count(entry.key)) {
@@ -2897,22 +2888,7 @@ void Launcher::RenderLibrary() {
 		SDL_SetRenderClipRect(renderer_, nullptr);
 		x += w + 32;
 	}
-	const bool xmbReady = !xmbPath_.empty();
-	const float xmbLabelWidth = TextWidth("XMB", 22);
-	const float xmbWidth = 28 + 8 + xmbLabelWidth + 24;
-	xmbRect_ = {WIDTH - 82 - 12 - xmbWidth, 22, xmbWidth, 48};
 	if (headerFocus_ && headerSelection_ == 3) {
-		Panel(xmbRect_.x, xmbRect_.y, xmbRect_.w, xmbRect_.h, true);
-	}
-	const SDL_Color xmbColor = (headerFocus_ && headerSelection_ == 3) || xmbReady ? palette_.text : palette_.dim;
-	const auto xmbIcon = atlasArt_.find("I_XMB");
-	if (xmbIcon != atlasArt_.end()) {
-		SDL_SetTextureColorMod(xmbIcon->second, xmbColor.r, xmbColor.g, xmbColor.b);
-		SDL_SetTextureAlphaMod(xmbIcon->second, xmbColor.a);
-		ImageFit(xmbIcon->second, {xmbRect_.x + 12, xmbRect_.y + 10, 28, 28}, false);
-	}
-	Text(xmbRect_.x + 48, xmbRect_.y + 11, "XMB", 22, xmbColor);
-	if (headerFocus_ && headerSelection_ == 4) {
 		Panel(WIDTH - 82, 22, 54, 48, true);
 	}
 	Icon(3, WIDTH - 55, 46, 28, palette_.text);
@@ -7296,18 +7272,16 @@ Result Launcher::Run() {
 			}
 			if (headerFocus_) {
 				if (std::abs(direction) == 1) {
-					headerSelection_ = (headerSelection_ + direction + 5) % 5;
-					Sound(0);
+					headerSelection_ = (headerSelection_ + direction + 4) % 4;
 				}
 				if (direction == 2) {
 					headerFocus_ = false;
 				}
-			} else if (direction) {
-				if (direction == -2 && (visible_.empty() || view_ == 0 || selection_ % (columns_ * rows_) < columns_)) {
+			} else if (direction && !visible_.empty()) {
+				if (direction == -2 && (view_ == 0 || selection_ % (columns_ * rows_) < columns_)) {
 					headerFocus_ = true;
 					headerSelection_ = view_;
-					Sound(0);
-				} else if (!visible_.empty()) {
+				} else {
 					selection_ = view_ == 0 ? std::clamp(selection_ + (direction > 0 ? 1 : -1), 0, (int)visible_.size() - 1)
 											: LibraryMove(selection_, direction, columns_, rows_, (int)visible_.size());
 					Sound(0);
@@ -7331,8 +7305,6 @@ Result Launcher::Run() {
 					SDL_FPoint point{x, y};
 					if (x > WIDTH - 100) {
 						Settings();
-					} else if (SDL_PointInRectFloat(&point, &xmbRect_)) {
-						LaunchXMB();
 					} else {
 						for (int tab = 0; tab < 3; ++tab) {
 							if (SDL_PointInRectFloat(&point, &tabRects_[tab])) {
@@ -7363,10 +7335,8 @@ Result Launcher::Run() {
 				}
 			}
 			if (activate && headerFocus_) {
-				if (headerSelection_ == 4) {
+				if (headerSelection_ == 3) {
 					Settings();
-				} else if (headerSelection_ == 3) {
-					LaunchXMB();
 				} else {
 					view_ = headerSelection_;
 					FilterLibrary();
