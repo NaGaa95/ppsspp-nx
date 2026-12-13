@@ -107,10 +107,10 @@ SDLJoystick *joystick = NULL;
 #include "UI/SwitchLibrary.h"
 #include "UI/SwitchUpdate.h"
 #include "Common/SwitchSaltyNX.h"
+#include "Core/Util/RecentFiles.h"
 #if defined(__SWITCH2__)
 #include "Common/nx2_gameshare.h"
 #include "Common/nx2_platform.h"
-#include "Core/Util/RecentFiles.h"
 #endif
 
 #define LIBNX_SWKBD_LIMIT 500 // enforced by HOS
@@ -202,7 +202,8 @@ static bool g_RestartRequested = false;
 #if PPSSPP_PLATFORM(SWITCH)
 static std::string g_restartParams;
 static std::string g_switchExecutablePath;
-static constexpr const char *SWITCH_RESTART_HANDOFF = "/switch/ppsspp-nx/.restart";
+// The game PPSSPP was started with, as a forwarder does.
+static std::string g_switchBootParams;
 
 // Frame generation as the game about to boot has it, which its own config can decide.
 static bool SwitchBootGameFrameGeneration() {
@@ -234,31 +235,6 @@ static bool SwitchIsAppletMode() {
 	return type != AppletType_Application && type != AppletType_SystemApplication;
 }
 
-static bool SwitchWriteRestartHandoff(std::string_view params) {
-	FILE *file = fopen(SWITCH_RESTART_HANDOFF, "wb");
-	if (!file) {
-		return false;
-	}
-	bool success = fwrite(params.data(), 1, params.size(), file) == params.size();
-	success = fclose(file) == 0 && success;
-	if (!success) {
-		remove(SWITCH_RESTART_HANDOFF);
-	}
-	return success;
-}
-
-static std::string SwitchTakeRestartHandoff() {
-	FILE *file = fopen(SWITCH_RESTART_HANDOFF, "rb");
-	if (!file) {
-		return {};
-	}
-	char buffer[512]{};
-	size_t size = fread(buffer, 1, sizeof(buffer) - 1, file);
-	fclose(file);
-	remove(SWITCH_RESTART_HANDOFF);
-	return std::string(buffer, size);
-}
-
 static std::string SwitchNormalizeNroPath(std::string path) {
 	if (path.rfind("sdmc:/", 0) == 0) {
 		return path;
@@ -282,7 +258,7 @@ static void CheckSwitchOperationMode() {
 	AppletOperationMode operationMode = appletGetOperationMode();
 	if (operationMode != g_switchOperationMode) {
 		g_switchOperationMode = operationMode;
-		g_restartParams.clear();
+		g_restartParams = g_switchBootParams;
 		g_RestartRequested = true;
 	}
 }
@@ -2504,9 +2480,6 @@ void UpdateSDLCursor() {
 int main(int argc, char *argv[]) {
 	TimeInit();
 
-#if PPSSPP_PLATFORM(SWITCH)
-	std::string restartHandoff = SwitchTakeRestartHandoff();
-#endif
 	CommandLineOptions cmdLineOptions;
 	CommandLineParseResult parseResult = cmdLineOptions.Parse(argc, (const char **)argv);
 	switch (parseResult) {
@@ -2520,13 +2493,15 @@ int main(int argc, char *argv[]) {
 	}
 
 #if PPSSPP_PLATFORM(SWITCH)
-	if (!restartHandoff.empty()) {
-		const char *restartArgv[] = { argc > 0 && argv[0] ? argv[0] : "PPSSPP", restartHandoff.c_str() };
-		parseResult = cmdLineOptions.Parse((int)ARRAY_SIZE(restartArgv), restartArgv);
-		if (parseResult != CommandLineParseResult::Continue) {
-			return parseResult == CommandLineParseResult::Exit ? 0 : 1;
-		}
+	if (!cmdLineOptions.bootFilenames.empty()) {
+		g_switchBootParams = "\"" + cmdLineOptions.bootFilenames[0] + "\"";
 	}
+	// The loader runs the next program on this thread, so it gets these back.
+	s32 mainThreadCore = -1;
+	uint64_t mainThreadCores = 0;
+	s32 mainThreadPriority = 0;
+	const bool mainThreadKnown = R_SUCCEEDED(svcGetThreadCoreMask(&mainThreadCore, &mainThreadCores, CUR_THREAD_HANDLE)) &&
+								 R_SUCCEEDED(svcGetThreadPriority(&mainThreadPriority, CUR_THREAD_HANDLE));
 	SetCurrentThreadToProcessAffinity();
 #if defined(__SWITCH2__)
 	g_switchOperationMode = appletGetOperationMode();
@@ -3300,12 +3275,12 @@ int main(int argc, char *argv[]) {
 	SDL_DestroyWindow(window);
 	window = nullptr;
 
-#if defined(__SWITCH2__)
+#if PPSSPP_PLATFORM(SWITCH)
 	// Read before NativeShutdown, which requests an exit itself on every way out.
 	const bool quitRequested = g_QuitRequested;
 #endif
 	NativeShutdown();
-#if defined(__SWITCH2__)
+#if PPSSPP_PLATFORM(SWITCH)
 	// (global destructors do not run here: the worker would still run when the homebrew loader takes the process back)
 	g_recentFiles.Shutdown();
 #endif
@@ -3345,12 +3320,14 @@ int main(int argc, char *argv[]) {
 #endif
 
 #if PPSSPP_PLATFORM(SWITCH)
-#if defined(__SWITCH2__)
+	if (mainThreadKnown) {
+		svcSetThreadCoreMask(CUR_THREAD_HANDLE, mainThreadCore, (u32)mainThreadCores);
+		svcSetThreadPriority(CUR_THREAD_HANDLE, mainThreadPriority);
+	}
 	// Quitting the launcher still shows one frame whose MainScreen asks to restart into it: the quit wins.
 	if (quitRequested && g_RestartRequested) {
 		g_RestartRequested = false;
 	}
-#endif
 	if (g_RestartRequested) {
 		std::string updateError;
 		if (!SwitchUpdate_InstallPending(R_SUCCEEDED(romfsExitResult), &updateError)) {
@@ -3359,17 +3336,9 @@ int main(int argc, char *argv[]) {
 			errorApplicationCreate(&error, updateError.c_str(), nullptr);
 			errorApplicationShow(&error);
 		}
-		bool handoffReady = g_restartParams.empty() || SwitchWriteRestartHandoff(g_restartParams);
-#if defined(__SWITCH2__)
-		// No restart: it would start kaiHEN's host game. The loader runs PPSSPP again (envSetNextLoad below).
-		(void)handoffReady;
-#else
-		if (handoffReady && (__nx_applet_type == AppletType_Application || __nx_applet_type == AppletType_SystemApplication)) {
-			appletRestartProgram(nullptr, 0);
-			remove(SWITCH_RESTART_HANDOFF);
-		}
-#endif
-		std::string restartArgs = g_switchExecutablePath;
+		// The loader runs PPSSPP again. appletRestartProgram would start the program that hosts it: the game hbmenu was
+		// opened over, or a forwarder's game.
+		std::string restartArgs = "\"" + g_switchExecutablePath + "\"";
 		if (!g_restartParams.empty()) {
 			restartArgs += " ";
 			restartArgs += g_restartParams;
