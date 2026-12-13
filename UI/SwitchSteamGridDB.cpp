@@ -20,7 +20,7 @@
 #include "Common/Render/ManagedTexture.h"
 
 #ifndef PPSSPP_SWITCH_RELEASE_VERSION
-#define PPSSPP_SWITCH_RELEASE_VERSION "1.1.3"
+#define PPSSPP_SWITCH_RELEASE_VERSION "1.2.0"
 #endif
 
 namespace {
