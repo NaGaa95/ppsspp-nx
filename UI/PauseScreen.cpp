@@ -902,14 +902,10 @@ void GamePauseScreen::CreateViews() {
 		frameGenerationEnabled_ = SwitchLSFG_IsEnabled();
 		CheckBox *frameGeneration = rightColumnItems->Add(new CheckBox(&frameGenerationEnabled_, gr->T("Frame Generation")));
 		frameGeneration->SetEnabledFunc([this] {
-			float fps = 0.0f;
-			__DisplayGetFPS(nullptr, &fps, nullptr);
-			return !bootPending_ && SwitchLSFG_IsPrepared() && SwitchLSFG_IsAvailable() && SwitchLSFG_DoublesSourceRate(fps);
+			return !bootPending_ && (frameGenerationEnabled_ || SwitchLSFG_IsAvailable());
 		});
 		frameGeneration->OnClick.Add([this](UI::EventParams &) {
-			float fps = 0.0f;
-			__DisplayGetFPS(nullptr, &fps, nullptr);
-			if (!SwitchLSFG_RequestEnabled(frameGenerationEnabled_, fps)) {
+			if (!SwitchLSFG_RequestEnabled(frameGenerationEnabled_)) {
 				frameGenerationEnabled_ = false;
 			}
 		});

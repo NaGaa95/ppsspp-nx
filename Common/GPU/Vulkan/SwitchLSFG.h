@@ -41,7 +41,5 @@ bool SwitchLSFG_IsInstalled();
 bool SwitchLSFG_IsAvailable();
 bool SwitchLSFG_IsEnabled();
 bool SwitchLSFG_IsHighRatePassthrough();
-// Whether frame generation doubles a game at sourceFPS: 30 FPS, and 50/60 FPS at 120 Hz (Switch 2).
-bool SwitchLSFG_DoublesSourceRate(float sourceFPS);
-bool SwitchLSFG_RequestEnabled(bool enabled, float sourceFPS);
+bool SwitchLSFG_RequestEnabled(bool enabled);
 void SwitchLSFG_ResetSession();

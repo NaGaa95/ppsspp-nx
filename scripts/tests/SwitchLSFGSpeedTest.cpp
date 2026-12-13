@@ -258,13 +258,13 @@ int main() {
 	Present(20);
 	assert(generatedPresents > generated);
 	// A configured/session-disabled LSFG must remain disabled after fast-forward.
-	assert(SwitchLSFG_RequestEnabled(false, 60));
+	assert(SwitchLSFG_RequestEnabled(false));
 	SwitchLSFG_SetFastForward(true);
 	Present(10, 16'666'667, true);
 	SwitchLSFG_SetFastForward(false);
 	Present(20, 33'333'333, true);
 	assert(!s_runtime && destroys == 1 && !SwitchLSFG_IsEnabled());
-	assert(SwitchLSFG_RequestEnabled(true, 30));
+	assert(SwitchLSFG_RequestEnabled(true));
 	Present(30);
 	assert(s_runtime && creates == 2);
 	ui = UISTATE_MENU;

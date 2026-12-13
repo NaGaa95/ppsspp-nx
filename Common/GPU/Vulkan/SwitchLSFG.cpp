@@ -493,22 +493,9 @@ bool SwitchLSFG_IsHighRatePassthrough()
 		s_highRatePassthrough.load(std::memory_order_acquire);
 }
 
-bool SwitchLSFG_DoublesSourceRate(float sourceFPS)
+bool SwitchLSFG_RequestEnabled(bool enabled)
 {
-	if (sourceFPS >= 27.0f && sourceFPS <= 33.5f)
-		return true;
-#if defined(__SWITCH2__)
-	// A 50/60 FPS game: handheld (120 Hz), or docked with Drako3D and the 120 Hz Docked Mode option.
-	if (sourceFPS >= 45.0f && sourceFPS <= 62.0f)
-		return nx2DisplayRefreshRate() >= 120 ||
-			   (s_deko3d.load(std::memory_order_acquire) && g_Config.bSwitchFrameGeneration120Hz);
-#endif
-	return false;
-}
-
-bool SwitchLSFG_RequestEnabled(bool enabled, float sourceFPS)
-{
-	if (enabled && (!s_available.load(std::memory_order_acquire) || !SwitchLSFG_DoublesSourceRate(sourceFPS)))
+	if (enabled && !s_available.load(std::memory_order_acquire))
 		return false;
 	s_sessionOverride.store(enabled ? 1 : 0, std::memory_order_release);
 	s_enabledRequested.store(enabled, std::memory_order_release);

@@ -288,9 +288,12 @@ int main() {
 	ui = UISTATE_MENU;
 	assert(!SwitchLSFG_PollDeko().active && SwitchLSFG_PollDeko().enabled);
 	ui = UISTATE_INGAME;
-	assert(!SwitchLSFG_RequestEnabled(true, 60) && SwitchLSFG_RequestEnabled(false, 60));
+	assert(SwitchLSFG_RequestEnabled(false));
 	assert(!SwitchLSFG_PollDeko().enabled);
-	assert(SwitchLSFG_RequestEnabled(true, 30) && SwitchLSFG_PollDeko().enabled);
+	assert(SwitchLSFG_RequestEnabled(true) && SwitchLSFG_PollDeko().enabled);
+	SwitchLSFG_SetDekoStatus(false, false);
+	assert(!SwitchLSFG_RequestEnabled(true) && SwitchLSFG_RequestEnabled(false));
+	SwitchLSFG_SetDekoStatus(true, false);
 	SwitchLSFG_ResetSession();
 	assert(SwitchLSFG_PollDeko().resetSession && !SwitchLSFG_PollDeko().resetSession);
 	SwitchLSFG_SetDekoStatus(true, true);
