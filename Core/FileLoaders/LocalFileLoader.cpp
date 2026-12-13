@@ -196,7 +196,7 @@ size_t LocalFileLoader::ReadAt(s64 absolutePos, size_t bytes, size_t count, void
 	// read() returns -1 on error, not a short count. Dividing that (implicitly
 	// converted to a huge size_t) by bytes would otherwise report a huge bogus
 	// success instead of a failure, so callers would trust unwritten data.
-	ssize_t retval = read(fd_, data, bytes * count);
+	ssize_t retval = File::ReadSharedMemory(fd_, data, bytes * count);
 	return retval < 0 ? 0 : (size_t)retval / bytes;
 #elif PPSSPP_PLATFORM(ANDROID)
 	// pread64 doesn't appear to actually be 64-bit safe, though such ISOs are uncommon.  See #10862.

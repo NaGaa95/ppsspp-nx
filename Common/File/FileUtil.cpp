@@ -39,6 +39,10 @@
 #include <ctime>
 #include <memory>
 
+#if PPSSPP_PLATFORM(SWITCH)
+#include <algorithm>
+#include <malloc.h>
+#endif
 #include <sys/types.h>
 
 #include "Common/Log.h"
@@ -344,6 +348,69 @@ void CloseFD(int fd) {
 	close(fd);
 #endif
 }
+
+#if PPSSPP_PLATFORM(SWITCH)
+static constexpr size_t SHARED_PAGE_SIZE = 0x1000;
+static constexpr size_t SHARED_CHUNK_SIZE = 0x100000;
+
+typedef std::unique_ptr<uint8_t, decltype(&free)> SharedChunk;
+
+static SharedChunk AllocateSharedChunk(size_t size) {
+	const size_t rounded = (size + SHARED_PAGE_SIZE - 1) & ~(SHARED_PAGE_SIZE - 1);
+	return SharedChunk((uint8_t *)memalign(SHARED_PAGE_SIZE, std::min(rounded, SHARED_CHUNK_SIZE)), &free);
+}
+
+ssize_t ReadSharedMemory(int fd, void *data, size_t size) {
+	// Too small to hold a whole page.
+	if (size < SHARED_PAGE_SIZE) {
+		return read(fd, data, size);
+	}
+	SharedChunk chunk = AllocateSharedChunk(size);
+	if (!chunk) {
+		errno = ENOMEM;
+		return -1;
+	}
+	size_t total = 0;
+	while (total < size) {
+		const size_t wanted = std::min(size - total, SHARED_CHUNK_SIZE);
+		const ssize_t bytes = read(fd, chunk.get(), wanted);
+		if (bytes < 0) {
+			return -1;
+		}
+		memcpy((uint8_t *)data + total, chunk.get(), bytes);
+		total += bytes;
+		if ((size_t)bytes < wanted) {
+			break;
+		}
+	}
+	return total;
+}
+
+ssize_t WriteSharedMemory(int fd, const void *data, size_t size) {
+	if (size < SHARED_PAGE_SIZE) {
+		return write(fd, data, size);
+	}
+	SharedChunk chunk = AllocateSharedChunk(size);
+	if (!chunk) {
+		errno = ENOMEM;
+		return -1;
+	}
+	size_t total = 0;
+	while (total < size) {
+		const size_t wanted = std::min(size - total, SHARED_CHUNK_SIZE);
+		memcpy(chunk.get(), (const uint8_t *)data + total, wanted);
+		const ssize_t bytes = write(fd, chunk.get(), wanted);
+		if (bytes < 0) {
+			return -1;
+		}
+		total += bytes;
+		if ((size_t)bytes < wanted) {
+			break;
+		}
+	}
+	return total;
+}
+#endif
 
 
 #ifdef _WIN32

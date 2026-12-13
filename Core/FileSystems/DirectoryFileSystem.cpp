@@ -408,6 +408,8 @@ size_t DirectoryFileHandle::Read(u8* pointer, s64 size)
 		bytesRead = fread(pointer, 1, size, hFile);
 #elif defined(_WIN32)
 		::ReadFile(hFile, (LPVOID)pointer, (DWORD)size, (LPDWORD)&bytesRead, 0);
+#elif PPSSPP_PLATFORM(SWITCH)
+		bytesRead = File::ReadSharedMemory(hFile, pointer, size);
 #else
 		bytesRead = read(hFile, pointer, size);
 #endif
@@ -435,7 +437,11 @@ size_t DirectoryFileHandle::Write(const u8* pointer, s64 size)
 		diskFull = err == ERROR_DISK_FULL || err == ERROR_NOT_ENOUGH_QUOTA;
 	}
 #else
+#if PPSSPP_PLATFORM(SWITCH)
+	bytesWritten = File::WriteSharedMemory(hFile, pointer, size);
+#else
 	bytesWritten = write(hFile, pointer, size);
+#endif
 	if (bytesWritten == (size_t)-1) {
 		diskFull = errno == ENOSPC;
 	}

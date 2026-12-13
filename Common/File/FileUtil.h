@@ -58,6 +58,13 @@ int OpenFD(const Path &filename, OpenFlag flags);
 // Cross-platform way to close FDs, corresponsing in platform support with OpenFD above.
 void CloseFD(int fd);
 
+#if PPSSPP_PLATFORM(SWITCH)
+// read() and write() for memory that other threads may use meanwhile, like the PSP's. Horizon blocks access to the
+// whole pages of a buffer while the file system has it, so touching one would crash.
+ssize_t ReadSharedMemory(int fd, void *data, size_t size);
+ssize_t WriteSharedMemory(int fd, const void *data, size_t size);
+#endif
+
 // Resolves symlinks and similar.
 std::string ResolvePath(std::string_view path);
 
