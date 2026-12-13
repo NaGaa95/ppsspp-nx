@@ -206,17 +206,16 @@ inline float SliderValue(float value, float minimum, float maximum, float step) 
 inline const std::vector<std::string_view> &LauncherSettingKeys(std::string_view section) {
 	static const std::map<std::string_view, std::vector<std::string_view>> pages{
 		{"General",
-		 {"AutoLoadSaveState", "RewindSnapshotInterval", "ConfirmLoadState", "EnableCheats", "EnablePlugins", ">GeneralAdvanced"}},
-		{"GeneralAdvanced", {"SaveStateSlotCount", "EnableStateUndo", "ScreenshotMode", "ScreenshotsAsPNG"}},
-		{"CPU", {"CPUSpeed", ">Speed", "IOTimingMethod", "ForceLagSync2", ">CPUAdvanced"}},
-		{"CPUAdvanced", {"CPUCore", "FastMemoryAccess", "CacheFullIsoInRam"}},
+		 {"AutoLoadSaveState", "RewindSnapshotInterval", "ConfirmLoadState", "SaveStateSlotCount", "EnableStateUndo", "EnableCheats",
+		  "EnablePlugins"}},
+		{"CPU", {"CPUSpeed", ">Speed", "IOTimingMethod", "ForceLagSync2", "CacheFullIsoInRam", "CPUCore"}},
 		{"Speed", {"AltSpeedPercent", "AltSpeedPercent2", "AnalogAltSpeedPercent"}},
 		{"Graphics",
 		 {"GraphicsBackend", "InternalResolution", ">DisplayLayout", ">Shaders", "FrameSkip", "AutoFrameSkip", "LimitFrameRateTo30",
 		  "TextureFiltering", "AnisotropyLevel", "MultiSampleLevel", "ReplaceTextures", ">Textures", ">Performance", ">GraphicsAdvanced"}},
 		{"GraphicsAdvanced",
 		 {"VerticalSync", "LowLatencyPresent", "InflightFrames", "RenderDuplicateFrames", "Smart2DTexFiltering",
-		  "ReplacementTextureLoadSpeed", "SoftwareRenderer"}},
+		  "ReplacementTextureLoadSpeed"}},
 		{"Textures", {"TexScalingLevel", "TexScalingType", "TexDeposterize"}},
 		{"Performance", {"SkipBufferEffects", "SkipGPUReadbackMode", "BloomHack", "DepthRasterMode"}},
 		{"Sound",
@@ -225,15 +224,15 @@ inline const std::vector<std::string_view> &LauncherSettingKeys(std::string_view
 		{"SystemParam",
 		 {">Firmware", "GameLanguage", "NickName", "ButtonPreference", "PSPModel", "HomeScreenStyle", "GameBootAnimation",
 		  ">SystemParamAdvanced"}},
-		{"SystemParamAdvanced", {"ParamDateFormat", "ParamTimeFormat", "DayLightSavings", "MemStickSize", ">DeveloperTools"}},
-		{"Network",
-		 {"EnableWlan", "proAdhocServer", "EnableAdhocServer", "InfrastructureUsername", ">NetworkChat", ">NetworkAdvanced"}},
-		{"NetworkChat",
-		 {"EnableNetworkChat", "ChatButtonPosition", "ChatScreenPosition", "ChatTimestamps", "EnableQuickChat", "QuickChat1", "QuickChat2",
-		  "QuickChat3", "QuickChat4", "QuickChat5"}},
+		{"SystemParamAdvanced",
+		 {"ParamDateFormat", "ParamTimeFormat", "MemStickSize", "LLEUtilityDialogs",
+#if !defined(__SWITCH2__)
+		  "EmulateMediaEngine",
+#endif
+		 }},
+		{"Network", {"EnableWlan", "proAdhocServer", "EnableAdhocServer", "InfrastructureUsername", ">NetworkAdvanced"}},
 		{"NetworkAdvanced",
-		 {"AdhocServerRelayMode", "AdhocUseUdp", "AdhocRelayModeEnetPdpReliable", "PortOffset", "InfrastructureAutoDNS", "PrimaryDNSServer",
-		  "MinTimeout", "ForcedFirstConnect"}},
+		 {"AdhocServerRelayMode", "AdhocUseUdp", "AdhocRelayModeEnetPdpReliable", "InfrastructureAutoDNS", "PrimaryDNSServer"}},
 	};
 	static const std::vector<std::string_view> empty;
 	const auto page = pages.find(section);

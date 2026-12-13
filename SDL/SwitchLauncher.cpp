@@ -12,7 +12,6 @@
 #include "Common/SwitchUIColors.h"
 #include "Common/Common.h"
 #include "Common/Log.h"
-#include "Core/HLE/HLE.h"
 
 #include <SDL3/SDL.h>
 #include <switch.h>
@@ -61,6 +60,7 @@
 #include "Core/CwCheat.h"
 #include "Core/FileLoaders/PS1EbootFileLoader.h"
 #include <chrono>
+#include "Core/HLE/sceCtrl.h"
 #include "Core/HLE/sceUtility.h"
 #include "Common/File/VFS/VFS.h"
 #include "Core/KeyMapDefaults.h"
@@ -79,7 +79,6 @@
 #include "UI/AdhocServerScreen.h"
 #include "UI/FirmwareSounds.h"
 #include "UI/GameBootAnimation.h"
-#include "UI/GamepadEmu.h"
 #include "UI/ImposeHome.h"
 #include "UI/TiltAnalogSettingsScreen.h"
 #include "Common/Data/Text/WrapText.h"
@@ -581,7 +580,6 @@ private:
 	void FrameGeneration(Entry *entry = nullptr);
 	void DisplayLayoutSettings();
 	void Shaders();
-	void StructuredSetting(const ConfigSettingRef &ref);
 	void FilterLibrary();
 	void RenderLibrary();
 	void LayoutLibrary();
@@ -623,7 +621,6 @@ private:
 	void Controls(Entry *entry = nullptr);
 	void AnalogCalibration();
 	void TiltSettings();
-	void TouchAndGestureSettings();
 	void ControllerProfiles();
 	void Savedata(Entry *entry = nullptr);
 	void Cheats(Entry &entry);
@@ -635,7 +632,6 @@ private:
 	void Settings();
 	void AchievementSettings(Entry *entry = nullptr);
 	void FirmwareSettings();
-	void DeveloperTools();
 	void AdhocServerSettings();
 	void TexturePacks(Entry &entry);
 	void Compression(Entry &entry);
@@ -776,49 +772,12 @@ private:
 #endif
 };
 
-static bool HasSettingUI(const ConfigSetting *setting) {
-	return setting->Info().label || setting->type_ == ConfigSetting::Type::TYPE_TOUCH_POS ||
-		   setting->type_ == ConfigSetting::Type::TYPE_CUSTOM_BUTTON;
-}
-
 static std::string SettingLabel(const ConfigSetting *setting) {
 	const auto &info = setting->Info();
 	if (info.label) {
 		return std::string(PlainTranslation(g_i18nrepo.T(info.cat, info.label, info.labelDefault ? info.labelDefault : info.label)));
 	}
-	std::string key(setting->IniKey()), label;
-	if (key.rfind("fcombo", 0) == 0) {
-		return "Custom button " + StringFromInt(atoi(key.c_str() + 6) + 1);
-	}
-	if (setting->type_ == ConfigSetting::Type::TYPE_CUSTOM_BUTTON) {
-		return "Custom button " + StringFromInt(atoi(key.c_str() + 6) + 1);
-	}
-	const std::map<std::string, const char *> controls{{"ActionButtonCenterX", "Action buttons"},
-													   {"DPadX", "D-pad"},
-													   {"StartKeyX", "Start"},
-													   {"SelectKeyX", "Select"},
-													   {"HomeKeyX", "Home"},
-													   {"UnthrottleKeyX", "Fast-forward"},
-													   {"LKeyX", "L trigger"},
-													   {"RKeyX", "R trigger"},
-													   {"PauseKeyX", "Pause"},
-													   {"AnalogStickX", "Analog stick"},
-													   {"RightAnalogStickX", "Right analog stick"}};
-	const auto control = controls.find(key);
-	if (control != controls.end()) {
-		return std::string(Tr(control->second));
-	}
-
-	if (setting->type_ == ConfigSetting::Type::TYPE_TOUCH_POS && !key.empty() && key.back() == 'X') {
-		key.pop_back();
-	}
-	for (size_t i = 0; i < key.size(); ++i) {
-		if (i && std::isupper((unsigned char)key[i]) && std::islower((unsigned char)key[i - 1])) {
-			label += ' ';
-		}
-		label += key[i];
-	}
-	return std::string(Tr(label));
+	return std::string(setting->IniKey());
 }
 
 static std::string SectionLabel(std::string_view section) {
@@ -826,28 +785,15 @@ static std::string SectionLabel(std::string_view section) {
 		{"General", "General"},
 		{"CPU", "CPU / Emulation"},
 		{"Graphics", "Graphics"},
-		{"Textures", "Texture scaling"},
-		{"Performance", "Speed hacks"},
+		{"Textures", "Texture Scaling"},
+		{"Performance", "Speed Hacks"},
 		{"Speed", "Alternative speed"},
 		{"Sound", "Audio"},
-		{"Control", "Controller / Input"},
 		{"SystemParam", "PSP system"},
 		{"Network", "Networking"},
-		{"NetworkChat", "Chat"},
 		{"DisplayLayout", "Display layout & overlays"},
 		{"Shaders", "Post-processing and texture shaders"},
 		{"Firmware", "PSP firmware"},
-		{"DeveloperTools", "Developer tools"},
-		{"Debugger", "Debugging"},
-		{"JIT", "Recompiler"},
-		{"Theme", "Interface"},
-		{"Achievements", "RetroAchievements"},
-		{"DisplayLayout.Landscape", "Display layout (landscape)"},
-		{"DisplayLayout.Portrait", "Display layout (portrait)"},
-		{"TouchControls.Landscape", "Touch controls (landscape)"},
-		{"TouchControls.Portrait", "Touch controls (portrait)"},
-		{"GestureControls.Left", "Left gestures"},
-		{"GestureControls.Right", "Right gestures"},
 	};
 	const auto found = labels.find(section);
 	return std::string(Tr(found == labels.end() ? section : std::string_view(found->second)));
@@ -1040,7 +986,7 @@ void Launcher::RemoteDiscs() {
 	Rows("Remote disc streaming", [&] {
 		const bool sharing = !WebServerStopped(WebServerFlags::DISCS);
 		return std::vector<Row>{
-			{"Browse games", ">",
+			{"Browse Games", ">",
 			 [&](int) {
 				 std::vector<std::pair<std::string, int>> candidates;
 				 if (!g_Config.sLastRemoteISOServer.empty()) {
@@ -1099,7 +1045,7 @@ void Launcher::RemoteDiscs() {
 							 }
 						 }
 						 Background();
-						 Center(WIDTH / 2, HEIGHT / 2, "Loading shared games...", 28);
+						 Center(WIDTH / 2, HEIGHT / 2, "Loading...", 28);
 						 Footer("B  Cancel");
 						 Present();
 					 }
@@ -1130,7 +1076,7 @@ void Launcher::RemoteDiscs() {
 					 }
 				 }
 			 }},
-			{sharing ? "Stop sharing" : "Share games", ">",
+			{sharing ? "Stop Sharing" : "Share Games (Server)", ">",
 			 [&, sharing](int) {
 				 if (sharing) {
 					 StopWebServer(WebServerFlags::DISCS);
@@ -1165,12 +1111,12 @@ void Launcher::RemoteDiscs() {
 				 }
 			 }},
 			{"Server subfolder", g_Config.sRemoteISOSubdir, [&](int) { Prompt("Server subfolder", &g_Config.sRemoteISOSubdir); }},
-			{"Local server port", StringFromInt(g_Config.iRemoteISOPort),
+			{"Local Server Port", StringFromInt(g_Config.iRemoteISOPort),
 			 [&](int) {
 				 if (WebServerStopped(WebServerFlags::DISCS)) {
 					 std::string value = StringFromInt(g_Config.iRemoteISOPort);
 					 int port = 0;
-					 if (Prompt("Local server port", &value) && TryParse(value, &port) && port >= 1 && port <= 65535) {
+					 if (Prompt("Local Server Port", &value) && TryParse(value, &port) && port >= 1 && port <= 65535) {
 						 g_Config.iRemoteISOPort = port;
 					 }
 				 }
@@ -1204,57 +1150,6 @@ void Launcher::LoadAtlasArt() {
 	}
 }
 
-void Launcher::StructuredSetting(const ConfigSettingRef &ref) {
-	const auto *setting = ref.setting;
-	ConfigTouchPos defaultPosition{};
-	if (setting->type_ == ConfigSetting::Type::TYPE_TOUCH_POS) {
-		const auto defaults = ref.block->NewDefault(ref.section);
-		defaultPosition = *(const ConfigTouchPos *)setting->GetVoidPtr(defaults.get());
-	}
-	void *ptr = const_cast<void *>(setting->GetVoidPtr(ref.block));
-	const std::string title = SettingLabel(setting);
-	Rows(title, [&] {
-		std::vector<Row> rows;
-		auto number = [&](UiText label, float *value, float minimum, float maximum, float step, float fallback) {
-			rows.push_back({label, StringFromFormat("%.2f", *value), [this, label, value, minimum, maximum, step, fallback](int direction) {
-								if (!direction) {
-									Number(label, value, minimum, maximum, step, fallback);
-								} else {
-									*value = std::clamp(*value + direction * step, minimum, maximum);
-								}
-							}});
-		};
-		if (setting->type_ == ConfigSetting::Type::TYPE_TOUCH_POS) {
-			auto *position = (ConfigTouchPos *)ptr;
-			number("Horizontal position", &position->x, -1.f, 1.f, .01f, defaultPosition.x);
-			number("Vertical position", &position->y, -1.f, 1.f, .01f, defaultPosition.y);
-			number("Scale", &position->scale, .25f, 3.f, .05f, defaultPosition.scale);
-			rows.push_back({"Show", Toggle{position->show}, [position](int) { position->show = !position->show; }});
-		} else {
-			auto *button = (ConfigCustomButton *)ptr;
-			CustomKeyData::Sanitize(*button);
-			rows.push_back({"Toggle", Toggle{button->toggle}, [button](int) { button->toggle = !button->toggle; }});
-			rows.push_back({"Repeat", Toggle{button->repeat}, [button](int) { button->repeat = !button->repeat; }});
-			rows.push_back({"Icon", StringFromInt(button->image + 1), [button](int d) {
-								button->image = (button->image + (d ? d : 1) + (int)ARRAY_SIZE(CustomKeyData::customKeyImages)) %
-												(int)ARRAY_SIZE(CustomKeyData::customKeyImages);
-							}});
-			rows.push_back({"Shape", StringFromInt(button->shape + 1), [button](int d) {
-								button->shape = (button->shape + (d ? d : 1) + (int)ARRAY_SIZE(CustomKeyData::customKeyShapes)) %
-												(int)ARRAY_SIZE(CustomKeyData::customKeyShapes);
-							}});
-			for (size_t i = 0; i < ARRAY_SIZE(CustomKeyData::g_customKeyList); ++i) {
-				const uint64_t mask = UINT64_C(1) << i;
-				const std::string label(
-					GetI18NCategory(I18NCat::MAPPABLECONTROLS)->T(KeyMap::GetPspButtonName(CustomKeyData::g_customKeyList[i].c)));
-				rows.push_back({label, Toggle{(button->key & mask) != 0}, [button, mask](int) { button->key ^= mask; }});
-			}
-		}
-		rows.push_back({"Restore defaults", ">", [ptr](int) { Config::RestoreSettingToDefault(ptr); }});
-		return rows;
-	});
-}
-
 void Launcher::GameInformation(Entry &entry) {
 	if (!EnsureGameInfo(entry, false)) {
 		return;
@@ -1271,15 +1166,15 @@ void Launcher::GameInformation(Entry &entry) {
 				{"Version", entry.info->id_version},
 				{"Game file", entry.path.ToVisualString()},
 				{"File size", NiceSizeFormat(entry.info->gameSizeOnDisk)},
-				{"Uncompressed size", NiceSizeFormat(entry.info->gameSizeUncompressed)},
-				{"Savedata", NiceSizeFormat(entry.info->saveDataSize)},
+				{"Uncompressed", NiceSizeFormat(entry.info->gameSizeUncompressed)},
+				{"SaveData", NiceSizeFormat(entry.info->saveDataSize)},
 				{"Installed data", NiceSizeFormat(entry.info->installDataSize)}};
 	}
 	Rows("Game information", [&] { return rows; }, -1, {&entry, -1, "Game information"});
 }
 
 void Launcher::Savestates(Entry *entry) {
-	Cards("Savestates", [&] {
+	Cards("Save states", [&] {
 		std::vector<File::FileInfo> files;
 		File::GetFilesInDir(GetSysDirectory(DIRECTORY_SAVESTATE), &files, "ppst:");
 		std::vector<Card> cards;
@@ -1299,7 +1194,7 @@ void Launcher::Savestates(Entry *entry) {
 			card.image = file.fullName.WithReplacedExtension(".jpg").ToString();
 			card.open = [&, path = file.fullName] {
 				const int action =
-					Rows("Savestate", [] { return std::vector<Row>{{"Launch", ">"}, {"Export / back up", ">"}, {"Delete", ">"}}; });
+					Rows("Save states", [] { return std::vector<Row>{{"Launch", ">"}, {"Export / back up", ">"}, {"Delete", ">"}}; });
 				if (action == 0) {
 					LaunchFile(path);
 				} else if (action == 1) {
@@ -1330,12 +1225,12 @@ void Launcher::EditCheats(Entry &entry) {
 	engine.CreateCheatFile();
 	Rows("Cheat database", [&] {
 		return std::vector<Row>{
-			{"Import from cheat.db", ">",
+			{"Import Cheats", ">",
 			 [&](int) {
 				 int count = 0;
 				 const bool ok =
 					 ImportCheatsFromDatabase(GetSysDirectory(DIRECTORY_CHEATS) / "cheat.db", entry.id, engine.CheatFilename(), &count);
-				 Message("Import cheats",
+				 Message("Import Cheats",
 						 ok ? StringFromFormat("Imported %d cheat lines", count) : "Could not import cheats for this game.");
 				 g_Config.bReloadCheats = true;
 			 }},
@@ -1347,11 +1242,11 @@ void Launcher::EditCheats(Entry &entry) {
 				 }
 				 int count = 0;
 				 if (!ImportCheatsFromDatabase(Path(file), entry.id, engine.CheatFilename(), &count)) {
-					 Message("Import cheats", "Could not import cheats for this game.");
+					 Message("Import Cheats", "Could not import cheats for this game.");
 				 }
 				 g_Config.bReloadCheats = true;
 			 }},
-			{"Edit cheat file", ">",
+			{"Edit Cheat File", ">",
 			 [&](int) {
 				 std::string contents;
 				 if (!File::ReadTextFileToString(engine.CheatFilename(), &contents)) {
@@ -1359,7 +1254,7 @@ void Launcher::EditCheats(Entry &entry) {
 				 }
 				 std::vector<std::string> lines;
 				 SplitString(contents, '\n', lines);
-				 Rows("Edit cheat file", [&] {
+				 Rows("Edit Cheat File", [&] {
 					 std::vector<Row> rows;
 					 for (size_t i = 0; i < lines.size(); ++i) {
 						 rows.push_back({StringFromInt((int)i + 1), lines[i], [&, i](int) { Prompt("Edit cheat line", &lines[i]); }});
@@ -1450,7 +1345,7 @@ void Launcher::Leaderboard(uint32_t id, const std::string &title) {
 				}
 			}
 			Background();
-			Center(WIDTH / 2, HEIGHT / 2, "Loading leaderboard...", 28);
+			Center(WIDTH / 2, HEIGHT / 2, "Loading...", 28);
 			Footer("B  Cancel");
 			Present();
 		}
@@ -1511,7 +1406,7 @@ void Launcher::AchievementBrowser(Entry *entry) {
 			}
 		}
 		Background();
-		Center(WIDTH / 2, HEIGHT / 2, "Loading achievements...", 28);
+		Center(WIDTH / 2, HEIGHT / 2, "Loading...", 28);
 		Footer("B  Cancel");
 		Present();
 	}
@@ -1661,9 +1556,7 @@ void Launcher::LaunchFile(const Path &path) {
 		InstalledFirmwareInfo fw;
 		ReadInstalledFirmwareInfo(GetSysDirectory(DIRECTORY_NAND), &fw, false);
 		if (!InstalledFirmwareFitsModel(fw, g_Config.iPSPModel)) {
-			const std::string detail = StringFromFormat(
-				Tr("Firmware %s was installed for a different PSP model. The XMB may not work until you install it again.").data(),
-				fw.version.c_str());
+			const std::string detail = ApplySafeSubstitutions(Tr("FirmwareOtherModel"), fw.version);
 			if (!Ask("Launch PSP XMB anyway?", detail)) {
 				return;
 			}
@@ -2464,8 +2357,10 @@ void Launcher::Footer(UiText rawvalue) {
 		const size_t next = value.find("        ");
 		const auto hint = value.substr(0, next);
 		const size_t split = hint.find("  ");
-		const auto button = hint.substr(0, split);
-		const auto action = split == std::string_view::npos ? std::string_view{} : hint.substr(split + 2);
+		// A hint whose whole text has no translation gets one per word. Single letters are the button itself.
+		const auto key = hint.substr(0, split);
+		const auto button = key.size() > 5 ? Tr(key) : key;
+		const auto action = split == std::string_view::npos ? std::string_view{} : Tr(hint.substr(split + 2));
 		const float width = std::max(26.f, TextWidth(button, 16) + 16) + 10 + TextWidth(action, 20);
 		if (rowWidth && rowWidth + width + 26 > WIDTH - 214) {
 			lines.emplace_back();
@@ -3593,7 +3488,7 @@ int Launcher::Rows(UiText rawtitleView, const std::function<std::vector<Row>()> 
 			Footer("A  Open        B  Back");
 		} else {
 			const Row &row = rows[selection];
-			const char *action = !row.change ? "Select" : row.OpensPage() ? "Open" : row.toggle ? "Change" : "Choose";
+			const char *action = !row.change ? "Select" : row.OpensPage() ? "Open" : row.toggle ? "Change" : "Select";
 			std::string hints = "A  " + std::string(Tr(action));
 			if (row.change && row.enabled && !row.OpensPage() && !row.toggle) {
 				hints += "        Left / Right  " + std::string(Tr("Change"));
@@ -4148,7 +4043,7 @@ std::string Launcher::Browse(Path directory, bool folder, bool images, bool mana
 		RowPage page;
 		page.horizontalChanges = false;
 		page.hints =
-			manage ? "A  Open        X  Actions        Y  Paste        +  New folder        B  Parent" : "A  Select        B  Parent";
+			manage ? "A  Open        X  Actions        Y  Paste        +  New folder        B  Parent folder" : "A  Select        B  Parent folder";
 		page.input = [&](int selected, const SDL_Event &event) {
 			if (manage && Button(event, SDL_GAMEPAD_BUTTON_NORTH, SDLK_X)) {
 				FileActions(selected >= fileStart ? files[selected - fileStart].fullName : directory);
@@ -4403,7 +4298,7 @@ void Launcher::Shaders() {
 					 });
 				 }});
 		}
-		rows.push_back({"Add post-processing shader", "+", [&](int) {
+		rows.push_back({"Add postprocessing shader", "+", [&](int) {
 							std::vector<Row> choices;
 							std::vector<std::string> names;
 							for (const auto &shader : GetAllPostShaderInfo()) {
@@ -4415,7 +4310,7 @@ void Launcher::Shaders() {
 								names.push_back(shader.section);
 								choices.push_back({std::string(GetI18NCategory(I18NCat::POSTSHADERS)->T(shader.section, shader.name)), ""});
 							}
-							const int selected = Rows("Post-processing shader", [&] { return choices; });
+							const int selected = Rows("Postprocessing shaders", [&] { return choices; });
 							if (selected >= 0) {
 								g_Config.vPostShaderNames.push_back(names[selected]);
 								FixPostShaderOrder(&g_Config.vPostShaderNames);
@@ -4479,7 +4374,7 @@ void Launcher::DisplayLayoutSettings() {
 			 [&](int) {
 				 ReloadAllOverlayInfo();
 				 const auto current = GetAllOverlayInfo();
-				 std::vector<std::string> choices{std::string(Tr("Off")), std::string(Tr("Import overlay image..."))};
+				 std::vector<std::string> choices{std::string(Tr("Off")), std::string(Tr("Load overlay image..."))};
 				 int initial = layout.sOverlay.empty() ? 0 : -1;
 				 for (size_t i = 0; i < current.size(); ++i) {
 					 if (current[i].id == layout.sOverlay) {
@@ -4505,7 +4400,7 @@ void Launcher::DisplayLayoutSettings() {
 				 }
 			 },
 			 [&] { layout.sOverlay.clear(); }},
-			{"Screen scaling filter", layout.iDisplayFilter == SCALE_NEAREST ? "Nearest" : "Linear",
+			{"Screen Scaling Filter", layout.iDisplayFilter == SCALE_NEAREST ? "Nearest" : "Linear",
 			 [&](int) { layout.iDisplayFilter = layout.iDisplayFilter == SCALE_NEAREST ? SCALE_LINEAR : SCALE_NEAREST; },
 			 [&] { layout.iDisplayFilter = SCALE_LINEAR; }},
 			{"Stretch", Toggle{layout.bDisplayStretch},
@@ -4524,10 +4419,10 @@ void Launcher::DisplayLayoutSettings() {
 				 }
 			 },
 			 [&] { layout.fDisplayScale = 1.0f; }},
-			{"Aspect ratio", StringFromFormat("%.2f", layout.fDisplayAspectRatio),
+			{"Aspect Ratio", StringFromFormat("%.2f", layout.fDisplayAspectRatio),
 			 [&](int d) {
 				 if (d == 0) {
-					 Number("Aspect ratio", &layout.fDisplayAspectRatio, 0.50f, 2.00f, 0.05f, 1.0f);
+					 Number("Aspect Ratio", &layout.fDisplayAspectRatio, 0.50f, 2.00f, 0.05f, 1.0f);
 				 } else {
 					 layout.fDisplayAspectRatio = std::clamp(layout.fDisplayAspectRatio + d * 0.05f, 0.50f, 2.00f);
 				 }
@@ -4556,7 +4451,7 @@ void Launcher::DisplayLayoutSettings() {
 							[&] { layout.bRotateControlsWithScreen = true; }});
 		}
 		rows.push_back({"Reset display layout", ">", [&](int) {
-							if (Ask("Reset display layout?", "Keep the current overlay and reset scale, offset, aspect ratio and rotation")) {
+							if (Ask("Reset display layout?", "The overlay is kept. Scale, position, aspect ratio and rotation are reset.")) {
 								const std::string overlay = layout.sOverlay;
 								layout.ResetToDefault("DisplayLayout.Landscape");
 								layout.sOverlay = overlay;
@@ -4620,8 +4515,8 @@ void Launcher::FrameGeneration(Entry *entry) {
 											 "Place your compatible Lossless.dll in sdmc:/config/lsfg/.\nThe library is supplied "
 											 "separately.");
 #else
-				 Message("Lossless Scaling", "Vulkan: doubles supported 30 FPS output to 60 FPS.\nPlace your compatible Lossless.dll in "
-											 "sdmc:/config/lsfg/.\nThe library is supplied separately.");
+				 Message("Lossless Scaling", "Doubles 30 FPS games to 60 FPS.\nPlace your compatible Lossless.dll in sdmc:/config/lsfg/.\n"
+											 "The library is supplied separately.");
 #endif
 			 }},
 		};
@@ -4792,13 +4687,6 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 	};
 	std::vector<Item> items;
 	const auto all = Config::GetSettings();
-	if (section == "TouchControls.Landscape") {
-		for (const auto &ref : all) {
-			if (ref.section == section && HasSettingUI(ref.setting)) {
-				items.push_back({{}, ref});
-			}
-		}
-	}
 	for (const auto key : LauncherSettingKeys(section)) {
 		if (key[0] == '>') {
 			items.push_back({key.substr(1)});
@@ -4806,7 +4694,7 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 		}
 		const ConfigSettingRef *found = nullptr;
 		for (const auto &ref : all) {
-			if (ref.setting->IniKey() == key && (ref.section == configSection || (!found && ref.section == "General"))) {
+			if (ref.setting->IniKey() == key && (ref.section == configSection || !found)) {
 				found = &ref;
 			}
 		}
@@ -4821,8 +4709,6 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 			Shaders();
 		} else if (page == "Firmware") {
 			FirmwareSettings();
-		} else if (page == "DeveloperTools") {
-			DeveloperTools();
 		} else {
 			ConfigSettings(page, entry);
 		}
@@ -4836,9 +4722,7 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 		if (InstalledFirmwareFitsModel(fw, g_Config.iPSPModel)) {
 			return;
 		}
-		const std::string detail = StringFromFormat(
-			Tr("Firmware %s was installed for a different PSP model. The XMB may not work until you install it again.").data(),
-			fw.version.c_str());
+		const std::string detail = ApplySafeSubstitutions(Tr("FirmwareOtherModel"), fw.version);
 		if (!Ask("Keep new PSP model?", detail)) {
 			g_Config.iPSPModel = previous;
 		}
@@ -4848,8 +4732,8 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 		std::vector<Row> rows;
 		for (const Item &item : items) {
 			if (!item.page.empty()) {
-				// The firmware and the developer tools are shared by all games.
-				if (!entry || (item.page != "Firmware" && item.page != "DeveloperTools")) {
+				// The firmware is shared by all games.
+				if (!entry || item.page != "Firmware") {
 					rows.push_back({endsWith(item.page, "Advanced") ? std::string(Tr("Advanced")) : SectionLabel(item.page), ">",
 									[openPage, page = item.page](int) { openPage(page); }});
 				}
@@ -4869,9 +4753,6 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 			void *ptr = const_cast<void *>(setting->GetVoidPtr(ref.block));
 			Row row;
 			row.label = SettingLabel(setting);
-			if (key == "CPUSpeed") {
-				row.label = Tr("Change emulated PSP CPU clock");
-			}
 			if (key == "proAdhocServer") {
 				row.label = Tr("Ad hoc server address");
 			}
@@ -4894,12 +4775,10 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 			} else if (setting->type_ == ConfigSetting::Type::TYPE_FLOAT) {
 				row.description += StringFromFormat(Tr("\nDefault: %.2f").data(), setting->GetDefaultFloat());
 			}
-			if (key == "UISoundTheme" && !FirmwareSounds::Available()) {
-				row.description += Tr("\n\nRequires installed PSP firmware for PSP firmware sounds.");
-			} else if (key == "HomeScreenStyle" && !ImposeHomeScreen::FirmwareArtAvailable()) {
-				row.description += Tr("\n\nRequires installed PSP firmware for PSP firmware art.");
-			} else if (key == "GameBootAnimation" && !GameBootAnimation::Available()) {
-				row.description += Tr("\n\nRequires installed PSP firmware.");
+			if ((key == "UISoundTheme" && !FirmwareSounds::Available()) ||
+				(key == "HomeScreenStyle" && !ImposeHomeScreen::FirmwareArtAvailable()) ||
+				(key == "GameBootAnimation" && !GameBootAnimation::Available())) {
+				row.description += "\n\n" + std::string(Tr("Requires installed PSP firmware."));
 			}
 			row.reset = [this, ptr, info, confirmPSPModel] {
 				const int previousModel = g_Config.iPSPModel;
@@ -5047,9 +4926,6 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 						info.onChanged();
 					}
 				};
-			} else if (setting->type_ == ConfigSetting::Type::TYPE_TOUCH_POS || setting->type_ == ConfigSetting::Type::TYPE_CUSTOM_BUTTON) {
-				row.value = ">";
-				row.change = [this, ref](int) { StructuredSetting(ref); };
 			} else if (setting->type_ == ConfigSetting::Type::TYPE_PATH) {
 				row.value = ((Path *)ptr)->ToVisualString();
 				row.change = [this, ptr](int) {
@@ -5355,88 +5231,6 @@ void Launcher::FirmwareSettings() {
 	});
 }
 
-void Launcher::DeveloperTools() {
-	Rows("Developer tools", [&] {
-		std::vector<Row> rows{
-			{"PSP firmware dialogs & keyboard", Toggle{g_Config.bLLEUtilityDialogs},
-			 [&](int) { g_Config.bLLEUtilityDialogs = !g_Config.bLLEUtilityDialogs; },
-			 [&] { g_Config.bLLEUtilityDialogs = false; }, true,
-			 std::string(Tr("Experimental. Uses the installed PSP firmware's utility.prx for system dialogs and the on-screen keyboard."))},
-			{"Hardware transform", Toggle{g_Config.bHardwareTransform},
-			 [&](int) { g_Config.bHardwareTransform = !g_Config.bHardwareTransform; },
-			 [&] { g_Config.bHardwareTransform = true; }, true,
-			 std::string(Tr("Turn off only to troubleshoot broken geometry in specific games. Very slow when off."))},
-#if !defined(__SWITCH2__)
-			{"Emulate Media Engine (homebrew)", Toggle{g_Config.bEmulateMediaEngine},
-			 [&](int) { g_Config.bEmulateMediaEngine = !g_Config.bEmulateMediaEngine; },
-			 [&] { g_Config.bEmulateMediaEngine = false; }, true,
-			 std::string(Tr("Runs the PSP's secondary Media Engine CPU for homebrew that uses it."))},
-#endif
-			{"Use old Atrac3+ decoder", Toggle{g_Config.bUseOldAtrac},
-			 [&](int) { g_Config.bUseOldAtrac = !g_Config.bUseOldAtrac; },
-			 [&] { g_Config.bUseOldAtrac = false; }, true,
-			 std::string(Tr("Fallback audio decoder for diagnosing broken voice or music playback."))},
-			{"Firmware module overrides", ">",
-			 [&](int) {
-				 const DisableHLEFlags alwaysDisabled = AlwaysDisableHLEFlags();
-				 std::vector<DisableHLEFlags> disableList;
-				 std::vector<DisableHLEFlags> forceList;
-				 for (int i = 0; i < (int)DisableHLEFlags::Count; ++i) {
-					 const DisableHLEFlags flag = (DisableHLEFlags)(1 << i);
-					 if (!GetHLEModuleMetaByFlag(flag)) {
-						 continue;
-					 }
-					 if (flag & alwaysDisabled) {
-						 forceList.push_back(flag);
-					 } else {
-						 disableList.push_back(flag);
-					 }
-				 }
-				 RowPage page;
-				 page.firstSection = "Use firmware module (disable HLE)";
-				 page.secondSection = "Force HLE (override firmware)";
-				 page.sectionStart = (int)disableList.size();
-				 Rows("Firmware module overrides",
-					  [&] {
-						  std::vector<Row> modRows;
-						  for (DisableHLEFlags flag : disableList) {
-							  const HLEModuleMeta *meta = GetHLEModuleMetaByFlag(flag);
-							  const bool active = (g_Config.iDisableHLE & (int)flag) != 0;
-							  modRows.push_back({meta->modname, active ? "Firmware" : "HLE",
-												 [flag](int) { g_Config.iDisableHLE ^= (int)flag; },
-												 [flag] { g_Config.iDisableHLE &= ~(int)flag; }});
-						  }
-						  for (DisableHLEFlags flag : forceList) {
-							  const HLEModuleMeta *meta = GetHLEModuleMetaByFlag(flag);
-							  const bool active = (g_Config.iForceEnableHLE & (int)flag) != 0;
-							  modRows.push_back({meta->modname, active ? "HLE" : "Firmware",
-												 [flag](int) { g_Config.iForceEnableHLE ^= (int)flag; },
-												 [flag] { g_Config.iForceEnableHLE &= ~(int)flag; }});
-						  }
-						  return modRows;
-					  },
-					  -1, page);
-			 },
-			 [&] {
-				 g_Config.iDisableHLE = 0;
-				 g_Config.iForceEnableHLE = 0;
-			 },
-			 true, std::string(Tr("Choose whether individual PSP system modules run as HLE or real firmware code."))},
-			{"Enable logging", Toggle{g_Config.bEnableLogging},
-			 [&](int) { g_Config.bEnableLogging = !g_Config.bEnableLogging; },
-			 [&] { g_Config.bEnableLogging = false; }},
-			{"Log to file", Toggle{g_Config.bEnableFileLogging},
-			 [&](int) { g_Config.bEnableFileLogging = !g_Config.bEnableFileLogging; },
-			 [&] { g_Config.bEnableFileLogging = false; }},
-			{"Show developer tools in-game", Toggle{g_Config.bShowDeveloperMenu},
-			 [&](int) { g_Config.bShowDeveloperMenu = !g_Config.bShowDeveloperMenu; },
-			 [&] { g_Config.bShowDeveloperMenu = false; }, true,
-			 std::string(Tr("Shows the Tools tab inside the in-game settings menu."))},
-		};
-		return rows;
-	});
-}
-
 void Launcher::AdhocServerSettings() {
 	AdhocLoadServerList(AdhocLoadListMode::AllSourcesAsync);
 
@@ -5522,7 +5316,7 @@ void Launcher::AdhocServerSettings() {
 
 	RowPage page;
 	page.horizontalChanges = false;
-	page.hints = "A  Select        X  Live status        Y  Remove custom        B  Back";
+	page.hints = "A  Select        X  Live status        Y  Remove        B  Back";
 	page.input = [&](int selected, const SDL_Event &event) {
 		if (selected < 0 || selected >= (int)rowMeta.size()) {
 			return false;
@@ -5546,7 +5340,7 @@ void Launcher::AdhocServerSettings() {
 	};
 
 	Rows(
-		"Ad hoc server",
+		"AdHoc server",
 		[&] {
 			std::vector<Row> rows;
 			rowMeta.clear();
@@ -5569,7 +5363,7 @@ void Launcher::AdhocServerSettings() {
 
 			rows.push_back({"Add custom server", "+", [&](int) {
 								std::string host;
-								if (!Prompt("Server hostname or IP", &host)) {
+								if (!Prompt("Hostname or IP", &host)) {
 									return;
 								}
 								host = StripSpaces(host);
@@ -5777,7 +5571,7 @@ void Launcher::Settings() {
 				 {"Networking", ">", [&](int) { ConfigSettings("Network"); }},
 			 };
 		 },
-		 -1, {nullptr, 3, "General", "Emulator", "PPSSPP", "Global settings"});
+		 -1, {nullptr, 3, "General", "Emulator", "PPSSPP", std::string(Tr("Global settings"))});
 	// Commit one settings session when returning to the library, not each submenu.
 	Save();
 }
@@ -5861,7 +5655,7 @@ int Launcher::ArtworkPicker(const std::vector<SteamGridDBArtwork> &artwork, bool
 		}
 		top = std::clamp(top, std::max(0, selected - visible + 1), selected);
 		Background();
-		PageHeader(icons ? "Choose an icon" : background ? "Choose Classic background" : "Choose cover", "SteamGridDB", gameName);
+		PageHeader(icons ? "Shortcut icon" : background ? "Choose Classic background" : "Choose cover", "SteamGridDB", gameName);
 		auto image = [&](int index, SDL_FRect rect) {
 			const auto &item = artwork[index];
 			const std::string &url = item.thumbnailUrl.empty() ? item.url : item.thumbnailUrl;
@@ -5894,7 +5688,7 @@ int Launcher::ArtworkPicker(const std::vector<SteamGridDBArtwork> &artwork, bool
 				Text(listX + listWidth - 20 - TextWidth(size, 20), y + 12, size, 20, palette_.dim);
 			}
 		}
-		Footer(icons ? "A  Use icon        Y  Image file        B  Back" : "A  Choose        B  Back");
+		Footer(icons ? "A  Select        Y  Image file        B  Back" : "A  Select        B  Back");
 		Present();
 	}
 	return FinishArtworkPicker(-1);
@@ -6014,7 +5808,7 @@ void Launcher::CoverSettings(Entry &entry) {
 	const char *titles[] = {"Download cover from SteamGridDB", "Choose local cover"};
 	const char *kinds[] = {"Online artwork", "Local image"};
 	const char *descriptions[] = {"Choose a game cover, then select optional background artwork for the Classic theme.",
-								  "Choose a PNG or JPEG image from SD, USB or SMB storage. It is validated and saved as PNG."};
+								  "Choose a PNG or JPEG image from SD, USB or SMB storage."};
 	repeatDirection_ = 0;
 	stickNavigation_.Reset();
 	while (Frame()) {
@@ -6074,7 +5868,7 @@ void Launcher::CoverSettings(Entry &entry) {
 			Wrapped(card.x + 28, card.y + 62, card.w - 56, Tr(titles[i]), 26, 1, selection == i ? palette_.value : palette_.text);
 			Wrapped(card.x + 28, card.y + 112, card.w - 56, Tr(descriptions[i]), 18, 4, palette_.dim);
 		}
-		Footer(hasCustom ? "A  Choose        Y  Remove custom cover        B  Back" : "A  Choose        B  Back");
+		Footer(hasCustom ? "A  Select        Y  Remove        B  Back" : "A  Select        B  Back");
 		Present();
 	}
 }
@@ -6148,7 +5942,7 @@ void Launcher::GameMenu(Entry &entry) {
 								}
 							}});
 			if (!isVsh) {
-				rows.push_back({"Delete game", "",
+				rows.push_back({"Delete Game", "",
 								[&](int) {
 									if (Ask("Permanently delete game?", entry.title) && EnsureGameInfo(entry, false)) {
 										bool ok = false;
@@ -6628,7 +6422,7 @@ void Launcher::AnalogCalibration() {
 	static const char *const shapeNames[] = {"Circle", "Square", "Cross"};
 	static const char *const curveNames[] = {"Linear", "Aggressive", "Relaxed", "Wide"};
 	auto advanced = [&] {
-		Rows(std::string(Tr("Analog stick calibration")) + " - " + std::string(Tr("Advanced")), [&] {
+		Rows(std::string(Tr("Calibrate analog stick")) + " - " + std::string(Tr("Advanced")), [&] {
 			const int shape = std::clamp(g_Config.iAnalogDeadzoneShape, 0, 2);
 			const int curve = std::clamp(g_Config.iAnalogResponseCurve, 0, 3);
 			std::vector<Row> rows{
@@ -6662,10 +6456,10 @@ void Launcher::AnalogCalibration() {
 								},
 								[] { Config::RestoreSettingToDefault(&g_Config.fAnalogAxialDeadzone); }});
 			}
-			rows.push_back({"Low-end radius", StringFromFormat("%.0f%%", g_Config.fAnalogInverseDeadzone * 100.f),
+			rows.push_back({"Low end radius", StringFromFormat("%.0f%%", g_Config.fAnalogInverseDeadzone * 100.f),
 							[&](int d) {
 								if (d == 0) {
-									Number("Low-end radius", &g_Config.fAnalogInverseDeadzone, 0.0f, 0.50f, 0.01f,
+									Number("Low end radius", &g_Config.fAnalogInverseDeadzone, 0.0f, 0.50f, 0.01f,
 										   Config::GetDefaultValueFloat(&g_Config.fAnalogInverseDeadzone),
 										   [](float v) { return StringFromFormat("%.0f%%", v * 100.f); });
 								} else {
@@ -6694,22 +6488,10 @@ void Launcher::AnalogCalibration() {
 								[&](int) { g_Config.bAnalogIsCircular = !g_Config.bAnalogIsCircular; },
 								[] { Config::RestoreSettingToDefault(&g_Config.bAnalogIsCircular); }});
 			}
-			rows.push_back({"Auto-rotation speed",
-							g_Config.fAnalogAutoRotSpeed <= 0.0f ? std::string(Tr("Off")) : StringFromFormat("%.0f", g_Config.fAnalogAutoRotSpeed),
-							[&](int d) {
-								if (d == 0) {
-									Number("Auto-rotation speed", &g_Config.fAnalogAutoRotSpeed, 0.0f, 30.0f, 1.0f,
-										   Config::GetDefaultValueFloat(&g_Config.fAnalogAutoRotSpeed),
-										   [](float v) { return v <= 0.0f ? std::string(Tr("Off")) : StringFromFormat("%.0f", v); });
-								} else {
-									g_Config.fAnalogAutoRotSpeed = std::clamp(g_Config.fAnalogAutoRotSpeed + d * 1.0f, 0.0f, 30.0f);
-								}
-							},
-							[] { Config::RestoreSettingToDefault(&g_Config.fAnalogAutoRotSpeed); }});
 			return rows;
 		});
 	};
-	Rows("Analog stick calibration", [&] {
+	Rows("Calibrate analog stick", [&] {
 		std::vector<Row> rows{
 			{"Deadzone radius", StringFromFormat("%.0f%%", g_Config.fAnalogDeadzone * 100.f),
 			 [&](int d) {
@@ -6737,7 +6519,7 @@ void Launcher::AnalogCalibration() {
 		rows.push_back({"Advanced", ">", [&](int) { advanced(); }});
 		rows.push_back({"Reset to defaults", ">", [&](int) {
 							for (float *value : {&g_Config.fAnalogDeadzone, &g_Config.fAnalogAxialDeadzone, &g_Config.fAnalogInverseDeadzone,
-												 &g_Config.fAnalogSensitivity, &g_Config.fAnalogAutoRotSpeed}) {
+												 &g_Config.fAnalogSensitivity}) {
 								Config::RestoreSettingToDefault(value);
 							}
 							Config::RestoreSettingToDefault(&g_Config.iAnalogDeadzoneShape);
@@ -6754,17 +6536,17 @@ void Launcher::TiltSettings() {
 		const int currentType = std::clamp(g_Config.iTiltInputType, 0, typeCount - 1);
 		auto co = GetI18NCategory(I18NCat::CONTROLS);
 		std::vector<Row> rows{
-			{"Enable tilt / gyro controls", Toggle{g_Config.bTiltInputEnabled},
+			{"Tilt control", Toggle{g_Config.bTiltInputEnabled},
 			 [&](int) { g_Config.bTiltInputEnabled = !g_Config.bTiltInputEnabled; },
 			 [] { Config::RestoreSettingToDefault(&g_Config.bTiltInputEnabled); }},
-			{"Tilt input type", std::string(co->T(g_tiltTypes[currentType])),
+			{"Tilt Input Type", std::string(co->T(g_tiltTypes[currentType])),
 			 [&, currentType, typeCount, co](int d) {
 				 if (d == 0) {
 					 std::vector<std::string> choices;
 					 for (int i = 0; i < typeCount; ++i) {
 						 choices.emplace_back(co->T(g_tiltTypes[i]));
 					 }
-					 const int picked = Choose("Tilt input type", choices, currentType);
+					 const int picked = Choose("Tilt Input Type", choices, currentType);
 					 if (picked >= 0) {
 						 g_Config.iTiltInputType = picked;
 					 }
@@ -6790,10 +6572,10 @@ void Launcher::TiltSettings() {
 								}
 							},
 							[] { Config::RestoreSettingToDefault(&g_Config.fTiltAnalogDeadzoneRadius); }});
-			rows.push_back({"Low-end radius", StringFromFormat("%.0f%%", g_Config.fTiltInverseDeadzone * 100.f),
+			rows.push_back({"Low end radius", StringFromFormat("%.0f%%", g_Config.fTiltInverseDeadzone * 100.f),
 							[&](int d) {
 								if (d == 0) {
-									Number("Low-end radius", &g_Config.fTiltInverseDeadzone, 0.0f, 0.50f, 0.01f,
+									Number("Low end radius", &g_Config.fTiltInverseDeadzone, 0.0f, 0.50f, 0.01f,
 										   Config::GetDefaultValueFloat(&g_Config.fTiltInverseDeadzone),
 										   [](float v) { return StringFromFormat("%.0f%%", v * 100.f); });
 								} else {
@@ -6805,11 +6587,11 @@ void Launcher::TiltSettings() {
 							[&](int) { g_Config.bTiltCircularDeadzone = !g_Config.bTiltCircularDeadzone; },
 							[] { Config::RestoreSettingToDefault(&g_Config.bTiltCircularDeadzone); }});
 		}
-		rows.push_back({"Sensitivity X", StringFromFormat("%d%%", g_Config.iTiltSensitivityX),
+		rows.push_back({"Tilt Sensitivity along X axis", StringFromFormat("%d%%", g_Config.iTiltSensitivityX),
 						[&](int d) {
 							if (d == 0) {
 								float next = (float)g_Config.iTiltSensitivityX;
-								if (Number("Sensitivity X", &next, 10.f, 200.f, 5.f,
+								if (Number("Tilt Sensitivity along X axis", &next, 10.f, 200.f, 5.f,
 										   (float)Config::GetDefaultValueInt(&g_Config.iTiltSensitivityX),
 										   [](float v) { return StringFromFormat("%.0f%%", v); })) {
 									g_Config.iTiltSensitivityX = (int)std::round(next);
@@ -6819,11 +6601,11 @@ void Launcher::TiltSettings() {
 							}
 						},
 						[] { Config::RestoreSettingToDefault(&g_Config.iTiltSensitivityX); }});
-		rows.push_back({"Sensitivity Y", StringFromFormat("%d%%", g_Config.iTiltSensitivityY),
+		rows.push_back({"Tilt Sensitivity along Y axis", StringFromFormat("%d%%", g_Config.iTiltSensitivityY),
 						[&](int d) {
 							if (d == 0) {
 								float next = (float)g_Config.iTiltSensitivityY;
-								if (Number("Sensitivity Y", &next, 10.f, 200.f, 5.f,
+								if (Number("Tilt Sensitivity along Y axis", &next, 10.f, 200.f, 5.f,
 										   (float)Config::GetDefaultValueInt(&g_Config.iTiltSensitivityY),
 										   [](float v) { return StringFromFormat("%.0f%%", v); })) {
 									g_Config.iTiltSensitivityY = (int)std::round(next);
@@ -6833,184 +6615,16 @@ void Launcher::TiltSettings() {
 							}
 						},
 						[] { Config::RestoreSettingToDefault(&g_Config.iTiltSensitivityY); }});
-		rows.push_back({"Invert X", Toggle{g_Config.bInvertTiltX},
+		rows.push_back({"Invert Tilt along X axis", Toggle{g_Config.bInvertTiltX},
 						[&](int) { g_Config.bInvertTiltX = !g_Config.bInvertTiltX; },
 						[] { Config::RestoreSettingToDefault(&g_Config.bInvertTiltX); }});
-		rows.push_back({"Invert Y", Toggle{g_Config.bInvertTiltY},
+		rows.push_back({"Invert Tilt along Y axis", Toggle{g_Config.bInvertTiltY},
 						[&](int) { g_Config.bInvertTiltY = !g_Config.bInvertTiltY; },
 						[] { Config::RestoreSettingToDefault(&g_Config.bInvertTiltY); }});
 		rows.push_back({"Reset tilt calibration", ">", [&](int) {
 							g_Config.fTiltBaseAngleY = 0.0f;
 							Message("Tilt calibration reset", "Base angle has been reset to neutral.");
 						}});
-		return rows;
-	});
-}
-
-void Launcher::TouchAndGestureSettings() {
-	static const char *const styleNames[] = {"Classic", "Glowing borders", "Glowing borders (filled)"};
-	static const char *const analogGestureNames[] = {"Off", "Left stick", "Right stick"};
-
-	auto gestureButtonName = [](int index) -> std::string {
-		if (index <= 0 || (size_t)index > ARRAY_SIZE(GestureKey::keyList)) {
-			return std::string(Tr("None"));
-		}
-		auto mc = GetI18NCategory(I18NCat::MAPPABLECONTROLS);
-		return std::string(mc->T(KeyMap::GetPspButtonName(GestureKey::keyList[index - 1])));
-	};
-
-	auto editGestureZone = [&](const char *title, GestureControlConfig &zone) {
-		auto pickAction = [&](const char *label, int *target) {
-			std::vector<std::string> choices;
-			choices.reserve(ARRAY_SIZE(GestureKey::keyList) + 1);
-			choices.emplace_back(Tr("None"));
-			auto mc = GetI18NCategory(I18NCat::MAPPABLECONTROLS);
-			for (uint32_t key : GestureKey::keyList) {
-				choices.emplace_back(mc->T(KeyMap::GetPspButtonName(key)));
-			}
-			const int initial = std::clamp(*target, 0, (int)ARRAY_SIZE(GestureKey::keyList));
-			const int picked = Choose(label, choices, initial);
-			if (picked >= 0) {
-				*target = picked;
-			}
-		};
-		Rows(title, [&] {
-			const int analogMode = std::clamp(zone.iAnalogGesture, 0, 2);
-			std::vector<Row> rows{
-				{"Enable swipe / tap gestures", Toggle{zone.bGestureControlEnabled},
-				 [&](int) { zone.bGestureControlEnabled = !zone.bGestureControlEnabled; },
-				 [&] { zone.bGestureControlEnabled = false; }},
-				{"Analog stick gesture", analogGestureNames[analogMode],
-				 [&, analogMode](int d) {
-					 if (d == 0) {
-						 std::vector<std::string> choices;
-						 for (const char *name : analogGestureNames) {
-							 choices.emplace_back(Tr(name));
-						 }
-						 const int picked = Choose("Analog stick gesture", choices, analogMode);
-						 if (picked >= 0) {
-							 zone.iAnalogGesture = picked;
-						 }
-					 } else {
-						 zone.iAnalogGesture = (analogMode + (d < 0 ? 2 : 1)) % 3;
-					 }
-				 },
-				 [&] { zone.iAnalogGesture = (int)AnalogGestureStick::OFF; }},
-			};
-			if (analogMode != (int)AnalogGestureStick::OFF) {
-				rows.push_back({"Analog gesture sensitivity", StringFromFormat("%.2f", zone.fAnalogGestureSensitivity),
-								[&](int d) {
-									if (d == 0) {
-										Number("Analog gesture sensitivity", &zone.fAnalogGestureSensitivity, 0.10f, 5.00f, 0.10f, 1.0f);
-									} else {
-										zone.fAnalogGestureSensitivity =
-											std::clamp(zone.fAnalogGestureSensitivity + d * 0.10f, 0.10f, 5.00f);
-									}
-								},
-								[&] { zone.fAnalogGestureSensitivity = 1.0f; }});
-			}
-			if (zone.bGestureControlEnabled) {
-				rows.push_back({"Swipe up", gestureButtonName(zone.iSwipeUp),
-								[&](int) { pickAction("Swipe up", &zone.iSwipeUp); }, [&] { zone.iSwipeUp = 0; }});
-				rows.push_back({"Swipe down", gestureButtonName(zone.iSwipeDown),
-								[&](int) { pickAction("Swipe down", &zone.iSwipeDown); }, [&] { zone.iSwipeDown = 0; }});
-				rows.push_back({"Swipe left", gestureButtonName(zone.iSwipeLeft),
-								[&](int) { pickAction("Swipe left", &zone.iSwipeLeft); }, [&] { zone.iSwipeLeft = 0; }});
-				rows.push_back({"Swipe right", gestureButtonName(zone.iSwipeRight),
-								[&](int) { pickAction("Swipe right", &zone.iSwipeRight); }, [&] { zone.iSwipeRight = 0; }});
-				rows.push_back({"Double tap", gestureButtonName(zone.iDoubleTapGesture),
-								[&](int) { pickAction("Double tap", &zone.iDoubleTapGesture); }, [&] { zone.iDoubleTapGesture = 0; }});
-				rows.push_back({"Swipe sensitivity", StringFromFormat("%.2f", zone.fSwipeSensitivity),
-								[&](int d) {
-									if (d == 0) {
-										Number("Swipe sensitivity", &zone.fSwipeSensitivity, 0.10f, 5.00f, 0.10f, 1.0f);
-									} else {
-										zone.fSwipeSensitivity = std::clamp(zone.fSwipeSensitivity + d * 0.10f, 0.10f, 5.00f);
-									}
-								},
-								[&] { zone.fSwipeSensitivity = 1.0f; }});
-				rows.push_back({"Swipe smoothing", StringFromFormat("%.2f", zone.fSwipeSmoothing),
-								[&](int d) {
-									if (d == 0) {
-										Number("Swipe smoothing", &zone.fSwipeSmoothing, 0.0f, 1.0f, 0.05f, 0.5f);
-									} else {
-										zone.fSwipeSmoothing = std::clamp(zone.fSwipeSmoothing + d * 0.05f, 0.0f, 1.0f);
-									}
-								},
-								[&] { zone.fSwipeSmoothing = 0.5f; }});
-			}
-			return rows;
-		});
-	};
-
-	Rows("Touch controls & gestures", [&] {
-		const int style = std::clamp(g_Config.iTouchButtonStyle, 0, 2);
-		std::vector<Row> rows{
-			{"On-screen touch controls", Toggle{g_Config.bShowTouchControls},
-			 [&](int) { g_Config.bShowTouchControls = !g_Config.bShowTouchControls; },
-			 [] { Config::RestoreSettingToDefault(&g_Config.bShowTouchControls); }},
-			{"Button style", styleNames[style],
-			 [&, style](int d) {
-				 if (d == 0) {
-					 std::vector<std::string> choices;
-					 for (const char *name : styleNames) {
-						 choices.emplace_back(Tr(name));
-					 }
-					 const int picked = Choose("Button style", choices, style);
-					 if (picked >= 0) {
-						 g_Config.iTouchButtonStyle = picked;
-					 }
-				 } else {
-					 g_Config.iTouchButtonStyle = (style + (d < 0 ? 2 : 1)) % 3;
-				 }
-			 },
-			 [] { Config::RestoreSettingToDefault(&g_Config.iTouchButtonStyle); }},
-			{"Button opacity", StringFromFormat("%d%%", g_Config.iTouchButtonOpacity),
-			 [&](int d) {
-				 if (d == 0) {
-					 float next = (float)g_Config.iTouchButtonOpacity;
-					 if (Number("Button opacity", &next, 0.f, 100.f, 5.f, (float)Config::GetDefaultValueInt(&g_Config.iTouchButtonOpacity),
-								[](float v) { return StringFromFormat("%.0f%%", v); })) {
-						 g_Config.iTouchButtonOpacity = (int)std::round(next);
-					 }
-				 } else {
-					 g_Config.iTouchButtonOpacity = std::clamp(g_Config.iTouchButtonOpacity + d * 5, 0, 100);
-				 }
-			 },
-			 [] { Config::RestoreSettingToDefault(&g_Config.iTouchButtonOpacity); }},
-			{"Auto-hide after seconds",
-			 g_Config.iTouchButtonHideSeconds <= 0 ? std::string(Tr("Never")) : StringFromFormat("%ds", g_Config.iTouchButtonHideSeconds),
-			 [&](int d) {
-				 if (d == 0) {
-					 float next = (float)g_Config.iTouchButtonHideSeconds;
-					 if (Number("Auto-hide after seconds", &next, 0.f, 300.f, 5.f,
-					            (float)Config::GetDefaultValueInt(&g_Config.iTouchButtonHideSeconds),
-								[](float v) { return v <= 0.f ? std::string(Tr("Never")) : StringFromFormat("%.0fs", v); })) {
-						 g_Config.iTouchButtonHideSeconds = (int)std::round(next);
-					 }
-				 } else {
-					 g_Config.iTouchButtonHideSeconds = std::clamp(g_Config.iTouchButtonHideSeconds + d * 5, 0, 300);
-				 }
-			 },
-			 [] { Config::RestoreSettingToDefault(&g_Config.iTouchButtonHideSeconds); }},
-			{"Touch gliding", Toggle{g_Config.bTouchGliding},
-			 [&](int) { g_Config.bTouchGliding = !g_Config.bTouchGliding; },
-			 [] { Config::RestoreSettingToDefault(&g_Config.bTouchGliding); }},
-			{"Hide stick background", Toggle{g_Config.touchControlsLandscape.bHideStickBackground},
-			 [&](int) { g_Config.touchControlsLandscape.bHideStickBackground = !g_Config.touchControlsLandscape.bHideStickBackground; },
-			 [&] { g_Config.touchControlsLandscape.bHideStickBackground = false; }},
-			{"Auto-center analog stick", Toggle{g_Config.bAutoCenterTouchAnalog},
-			 [&](int) { g_Config.bAutoCenterTouchAnalog = !g_Config.bAutoCenterTouchAnalog; },
-			 [] { Config::RestoreSettingToDefault(&g_Config.bAutoCenterTouchAnalog); }},
-			{"Sticky D-pad", Toggle{g_Config.bStickyTouchDPad},
-			 [&](int) { g_Config.bStickyTouchDPad = !g_Config.bStickyTouchDPad; },
-			 [] { Config::RestoreSettingToDefault(&g_Config.bStickyTouchDPad); }},
-			{"Disable D-pad diagonals", Toggle{g_Config.bDisableDpadDiagonals},
-			 [&](int) { g_Config.bDisableDpadDiagonals = !g_Config.bDisableDpadDiagonals; },
-			 [] { Config::RestoreSettingToDefault(&g_Config.bDisableDpadDiagonals); }},
-			{"Left-side gestures", ">", [&](int) { editGestureZone("Left-side gestures", g_Config.gestureControls[0]); }},
-			{"Right-side gestures", ">", [&](int) { editGestureZone("Right-side gestures", g_Config.gestureControls[1]); }},
-		};
 		return rows;
 	});
 }
@@ -7099,10 +6713,10 @@ void Launcher::Controls(Entry *entry) {
 	page.hints = "A  Assign        X  Bindings        Y  Clear        B  Back";
 	page.firstSection = "Controller";
 	page.secondSection = "PSP controls";
-	page.sectionStart = 6;
+	page.sectionStart = 5;
 	page.input = [&](int selected, const SDL_Event &event) {
-		if (selected >= 6 && Button(event, SDL_GAMEPAD_BUTTON_NORTH, SDLK_X)) {
-			bindings(buttons[selected - 6]);
+		if (selected >= page.sectionStart && Button(event, SDL_GAMEPAD_BUTTON_NORTH, SDLK_X)) {
+			bindings(buttons[selected - page.sectionStart]);
 			return true;
 		}
 		return false;
@@ -7130,18 +6744,18 @@ void Launcher::Controls(Entry *entry) {
 					 Rows("Emulator shortcuts", [&] { return mappingRows(shortcuts); }, -1, shortcutPage);
 				 }},
 				{"Controller profiles", ">", [&](int) { ControllerProfiles(); }},
-				{"Analog stick calibration", ">", [&](int) { AnalogCalibration(); }},
+				{"Calibrate analog stick", ">", [&](int) { AnalogCalibration(); }},
 				{"Gyro / Tilt controls", ">", [&](int) { TiltSettings(); }},
 				{"Input options", ">",
 				 [&](int) {
 					 Rows("Input options", [&] {
 						 return std::vector<Row>{
-							 {"Trigger threshold", StringFromFormat("%.0f%%", g_Config.fAnalogTriggerThreshold * 100),
-							  [&](int) { Number("Trigger threshold", &g_Config.fAnalogTriggerThreshold, .05f, 1, .05f, .75f); }},
-							 {"Stick-to-digital threshold", StringFromFormat("%.0f%%", g_Config.fAnalogStickThreshold * 100),
-							  [&](int) { Number("Stick-to-digital threshold", &g_Config.fAnalogStickThreshold, .05f, 1, .05f, .75f); }},
-							 {"Analog limiter deadzone", StringFromFormat("%.0f%%", g_Config.fAnalogLimiterDeadzone * 100),
-							  [&](int) { Number("Analog limiter deadzone", &g_Config.fAnalogLimiterDeadzone, 0, 1, .05f, .6f); }},
+							 {"Analog trigger threshold", StringFromFormat("%.0f%%", g_Config.fAnalogTriggerThreshold * 100),
+							  [&](int) { Number("Analog trigger threshold", &g_Config.fAnalogTriggerThreshold, .05f, 1, .05f, .75f); }},
+							 {"Analog stick threshold", StringFromFormat("%.0f%%", g_Config.fAnalogStickThreshold * 100),
+							  [&](int) { Number("Analog stick threshold", &g_Config.fAnalogStickThreshold, .05f, 1, .05f, .75f); }},
+							 {"Analog Limiter", StringFromFormat("%.0f%%", g_Config.fAnalogLimiterDeadzone * 100),
+							  [&](int) { Number("Analog Limiter", &g_Config.fAnalogLimiterDeadzone, 0, 1, .05f, .6f); }},
 							 {"Right stick maps to face buttons", Toggle{g_Config.bRightStickFaceButtons},
 							  [&](int) { g_Config.bRightStickFaceButtons = !g_Config.bRightStickFaceButtons; }},
 							 {"Allow combo mappings", Toggle{g_Config.bAllowMappingCombos},
@@ -7163,7 +6777,6 @@ void Launcher::Controls(Entry *entry) {
 						 };
 					 });
 				 }},
-				{"Touch controls & gestures", ">", [&](int) { TouchAndGestureSettings(); }},
 			};
 			auto mapped = mappingRows(buttons);
 			rows.insert(rows.end(), mapped.begin(), mapped.end());
@@ -7352,7 +6965,7 @@ void Launcher::Savedata(Entry *entry) {
 					 Message("Import incomplete", "Check the selected folder and available storage.");
 				 }
 			 }},
-			{"Savestates", ">", [&](int) { Savestates(entry); }},
+			{"Save states", ">", [&](int) { Savestates(entry); }},
 		};
 		std::vector<Path> directories;
 		if (entry) {
@@ -7562,7 +7175,7 @@ void Launcher::CreateShortcut(Entry &entry) {
 						if (startsWith(source, "https://") || startsWith(source, "http://")) {
 							const auto status = SteamGridDB_DownloadImage(source, &icon, &cancel);
 							if (status != SteamGridDBResult::OK) {
-								error = SteamGridDB_ResultMessage(status);
+								error = Tr(SteamGridDB_ResultMessage(status));
 								return;
 							}
 						} else {
@@ -7570,7 +7183,7 @@ void Launcher::CreateShortcut(Entry &entry) {
 							if (File::GetFileSize(Path(source)) <= 24 * 1024 * 1024 && File::ReadBinaryFileToString(Path(source), &data)) {
 								icon.assign(data.begin(), data.end());
 							} else if (!iconPath.empty()) {
-								error = "The selected icon could not be read.";
+								error = Tr("The selected icon could not be read.");
 								return;
 							}
 						}
@@ -7608,7 +7221,7 @@ void Launcher::CreateShortcut(Entry &entry) {
 			const auto &field = fields[i];
 			Round(field.x, field.y, field.w, field.h, 4, i + 1 == selection ? SDL_Color{28, 69, 92, 255} : SDL_Color{22, 30, 49, 214});
 			if (i == 2) {
-				Center(field.x + field.w / 2, field.y + 16, "Create shortcut", 26, selection == 3 ? palette_.value : palette_.text);
+				Center(field.x + field.w / 2, field.y + 16, "Create Shortcut", 26, selection == 3 ? palette_.value : palette_.text);
 				continue;
 			}
 			Text(field.x + 10, field.y + 8, i == 0 ? "Name" : "Author", 18, palette_.accent);
@@ -7618,7 +7231,7 @@ void Launcher::CreateShortcut(Entry &entry) {
 			Text(field.x + 10, field.y + 36, value, 24, i + 1 == selection ? palette_.value : palette_.text);
 			SDL_SetRenderClipRect(renderer_, nullptr);
 		}
-		Footer(selection == 3 ? "A  Create shortcut        B  Back" : "A  Edit        B  Back");
+		Footer(selection == 3 ? "A  Create Shortcut        B  Back" : "A  Edit        B  Back");
 		Present();
 	}
 }

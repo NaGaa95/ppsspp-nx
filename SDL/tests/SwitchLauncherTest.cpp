@@ -159,7 +159,7 @@ int main() {
 
 	// Every setting is on one page, and every page can be reached from the settings menu.
 	std::vector<std::string_view> sections{"General", "CPU", "Graphics", "Sound", "SystemParam", "Network"};
-	const std::set<std::string_view> otherPages{"DisplayLayout", "Shaders", "Firmware", "DeveloperTools"};
+	const std::set<std::string_view> otherPages{"DisplayLayout", "Shaders", "Firmware"};
 	std::set<std::string_view> seen;
 	for (size_t i = 0; i < sections.size(); ++i) {
 		const auto &keys = LauncherSettingKeys(sections[i]);
@@ -180,8 +180,8 @@ int main() {
 		}
 	}
 	assert(LauncherSettingKeys("Graphics")[1] == "InternalResolution");
-	for (auto key : {"ForceLagSync2", "CacheFullIsoInRam", "SoftwareRenderer", "LimitFrameRateTo30", "UISound", "UIVolume", "UISoundTheme",
-					 "GamePreviewVolume", "HomeScreenStyle", "GameBootAnimation"}) {
+	for (auto key : {"ForceLagSync2", "CacheFullIsoInRam", "LimitFrameRateTo30", "UISound", "UIVolume", "UISoundTheme", "GamePreviewVolume",
+					 "HomeScreenStyle", "GameBootAnimation", "LLEUtilityDialogs"}) {
 		assert(seen.count(key));
 	}
 	assert(LauncherSettingKeys("Debugger").empty());

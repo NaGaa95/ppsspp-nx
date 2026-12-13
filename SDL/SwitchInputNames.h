@@ -30,9 +30,9 @@ inline const char *GamepadInputName(const InputMapping &mapping) {
 		case JOYSTICK_AXIS_RTRIGGER:
 			return "ZR";
 		case JOYSTICK_AXIS_HAT_X:
-			return direction < 0 ? "D-pad Left" : "D-pad Right";
+			return direction < 0 ? "D-pad left" : "D-pad right";
 		case JOYSTICK_AXIS_HAT_Y:
-			return direction < 0 ? "D-pad Up" : "D-pad Down";
+			return direction < 0 ? "D-pad up" : "D-pad down";
 		default:
 			return nullptr;
 		}
@@ -85,13 +85,13 @@ inline const char *GamepadInputName(const InputMapping &mapping) {
 	case NKCODE_BUTTON_THUMBR:
 		return "Right stick click";
 	case NKCODE_DPAD_UP:
-		return "D-pad Up";
+		return "D-pad up";
 	case NKCODE_DPAD_DOWN:
-		return "D-pad Down";
+		return "D-pad down";
 	case NKCODE_DPAD_LEFT:
-		return "D-pad Left";
+		return "D-pad left";
 	case NKCODE_DPAD_RIGHT:
-		return "D-pad Right";
+		return "D-pad right";
 	case NKCODE_BACK:
 		return "HOME";
 	default:
