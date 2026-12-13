@@ -845,6 +845,19 @@ void GamePauseScreen::CreateViews() {
 	buttonColumn->Add(rightColumnItems);
 
 	ChoiceGroup *topGroup = rightColumnItems->Add(new ChoiceGroup());
+	if (!portrait) {
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+		Choice *continueChoice = topGroup->Add(new Choice(pa->T("Resume"), ImageID("I_PLAY")));
+		if (!root_->GetDefaultFocusView()) {
+			root_->SetDefaultFocusView(continueChoice);
+		}
+#else
+		Choice *continueChoice = topGroup->Add(new Choice(pa->T("Continue"), ImageID("I_PLAY")));
+		root_->SetDefaultFocusView(continueChoice);
+#endif
+		continueChoice->OnClick.Handle<UIScreen>(this, &UIScreen::OnBack);
+	}
+
 	if (__KernelIsRunningVSH()) {
 		// The XMB notices discs coming and going by itself, like a PSP's.
 		if (__UmdIsInserted()) {
@@ -861,19 +874,6 @@ void GamePauseScreen::CreateViews() {
 		topGroup->Add(new Choice(pa->T("Switch UMD"), ImageID("I_UMD")))->OnClick.Add([this](UI::EventParams &) {
 			screenManager()->push(new UmdReplaceScreen());
 		});
-	}
-
-	if (!portrait) {
-#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
-		Choice *continueChoice = topGroup->Add(new Choice(pa->T("Resume"), ImageID("I_PLAY")));
-		if (!root_->GetDefaultFocusView()) {
-			root_->SetDefaultFocusView(continueChoice);
-		}
-#else
-		Choice *continueChoice = topGroup->Add(new Choice(pa->T("Continue"), ImageID("I_PLAY")));
-		root_->SetDefaultFocusView(continueChoice);
-#endif
-		continueChoice->OnClick.Handle<UIScreen>(this, &UIScreen::OnBack);
 	}
 
 	if (topGroup->GetNumSubviews() == 0) {
