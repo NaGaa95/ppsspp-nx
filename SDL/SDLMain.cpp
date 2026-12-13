@@ -100,6 +100,7 @@ SDLJoystick *joystick = NULL;
 #if PPSSPP_PLATFORM(SWITCH)
 #include <switch.h>
 #include "SDL/SwitchAudio.h"
+#include "SDL/SwitchThreads.h"
 #include "Common/GPU/Vulkan/SwitchLSFG.h"
 #include "Common/GPU/Deko3D/DekoContext.h"
 #include "UI/SwitchForwarderInstaller.h"
@@ -3312,6 +3313,7 @@ int main(int argc, char *argv[]) {
 #if PPSSPP_PLATFORM(SWITCH)
 	saltynx_stop();
 	SwitchLibrary::Shutdown();
+	SwitchThreads_JoinDetached();
 #endif
 
 
