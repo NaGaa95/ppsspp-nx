@@ -268,9 +268,18 @@ struct Entry {
 	std::string title;
 	std::string id;
 	bool customConfig = false;
+	// A downloaded or imported cover is box art (portrait). Without one, the game's own wide icon is shown.
+	bool coverArt = false;
+	bool vsh = false;
 	GameRegion region = GameRegion::UNKNOWN;
 	std::shared_ptr<GameInfo> info;
 };
+
+// The PSP's ICON0.PNG is 144x80.
+constexpr float ICON_ASPECT = 80.f / 144.f;
+// Recent carousel card widths at rest; the focused one grows by a fifth.
+constexpr float RECENT_COVER_WIDTH = 200.f;
+constexpr float RECENT_ICON_WIDTH = 356.f;
 
 struct Texture {
 	SDL_Texture *texture = nullptr;
@@ -547,7 +556,13 @@ private:
 	void StructuredSetting(const ConfigSettingRef &ref);
 	void FilterLibrary();
 	void RenderLibrary();
+	void LayoutLibrary();
 	SDL_FRect CoverRect(int index) const;
+	int GridPageOf(int index) const;
+	bool GridTopRow(int index) const;
+	int GridNearestInRow(int selection, int row) const;
+	int GridMove(int selection, int direction) const;
+	int GridPage(int selection, int direction) const;
 	void Cover(Entry &entry, SDL_FRect rect, bool selected);
 	SDL_Texture *Artwork(Entry &entry, bool background = false);
 	void DecodeWorker();
@@ -701,6 +716,18 @@ private:
 	int selection_ = 0;
 	int columns_ = 6;
 	int rows_ = 2;
+	// Library layout, rebuilt by LayoutLibrary(). A box art cover takes one grid column, a wide icon two.
+	struct GridCell {
+		int row = 0;
+		int column = 0;
+		bool wide = false;
+	};
+	std::vector<GridCell> cells_;
+	std::vector<float> rowTop_;
+	std::vector<float> rowHeight_;
+	std::vector<float> recentOffsets_;
+	int coverWidth_ = 148;
+	int coverHeight_ = 222;
 	std::string search_;
 	std::map<std::string, int> rowSelections_;
 	std::array<float, 3> tabOpen_ = {0, 1, 0};
@@ -2456,6 +2483,14 @@ void Launcher::LoadLibrary() {
 			paths.push_back(recentPath);
 		}
 	}
+	std::set<std::string> coverFiles;
+	{
+		std::vector<File::FileInfo> files;
+		File::GetFilesInDir(Path(ART_DIRECTORY), &files);
+		for (const auto &file : files) {
+			coverFiles.insert(file.name);
+		}
+	}
 	std::unordered_map<std::string, size_t> identities;
 	libraryGeneration_ = SwitchLibrary::Generation();
 	std::string previous = !visible_.empty() && selection_ < (int)visible_.size() ? games_[visible_[selection_]].key : "";
@@ -2486,6 +2521,9 @@ void Launcher::LoadLibrary() {
 					const Path target(std::string(ART_DIRECTORY) + "/" + primary.key + suffix);
 					if (File::Exists(source) && !File::Exists(target)) {
 						File::Copy(source, target);
+						if (std::string_view(suffix) == ".cover.png") {
+							primary.coverArt = File::Exists(target);
+						}
 					}
 				}
 			}
@@ -2497,6 +2535,8 @@ void Launcher::LoadLibrary() {
 		game.key = ArtKey(path);
 		const std::string vshTitle = GetVSHTitle(path);
 		game.title = vshTitle.empty() ? path.GetFilename() : vshTitle;
+		game.vsh = !vshTitle.empty();
+		game.coverArt = coverFiles.count(game.key + ".cover.png") != 0;
 		game.info = g_gameInfoCache->TryGetInfo(path, GameInfoFlags::PARAM_SFO, nullptr, TaskPriority::LOW);
 		ini_.GetOrCreateSection("Aliases")->Get(game.key, &game.title);
 		games_.push_back(std::move(game));
@@ -2594,6 +2634,10 @@ void Launcher::FilterLibrary() {
 		visible_.push_back((int)i);
 	}
 	std::stable_sort(visible_.begin(), visible_.end(), [&](int a, int b) {
+		// The XMB always comes first.
+		if (games_[a].vsh != games_[b].vsh) {
+			return games_[a].vsh;
+		}
 		if (view_ == 0) {
 			return std::find(recent.begin(), recent.end(), games_[a].key) < std::find(recent.begin(), recent.end(), games_[b].key);
 		}
@@ -2606,25 +2650,130 @@ void Launcher::FilterLibrary() {
 			break;
 		}
 	}
+	LayoutLibrary();
+}
+
+void Launcher::LayoutLibrary() {
+	const float titleSpace = titles_ ? 28.f : 0.f;
+	coverHeight_ = std::min((HEIGHT - 112 - 88 - (rows_ - 1) * 20 - rows_ * (int)titleSpace) / rows_,
+							(WIDTH - 112 - (columns_ - 1) * 32) / columns_ * 3 / 2);
+	coverWidth_ = coverHeight_ * 2 / 3;
+	const float iconHeight = std::round((coverWidth_ * 2 + 32) * ICON_ASPECT);
+	cells_.assign(visible_.size(), {});
+	rowHeight_.clear();
+	recentOffsets_.assign(visible_.size() + 1, 0.f);
+	int row = 0, column = 0;
+	for (size_t i = 0; i < visible_.size(); ++i) {
+		const bool wide = !games_[visible_[i]].coverArt;
+		const int span = wide ? 2 : 1;
+		if (column + span > columns_) {
+			++row;
+			column = 0;
+		}
+		cells_[i] = {row, column, wide};
+		column += span;
+		if ((int)rowHeight_.size() <= row) {
+			rowHeight_.push_back(0.f);
+		}
+		rowHeight_[row] = std::max(rowHeight_[row], wide ? iconHeight : (float)coverHeight_);
+		recentOffsets_[i + 1] = recentOffsets_[i] + (wide ? RECENT_ICON_WIDTH : RECENT_COVER_WIDTH) + 18.f;
+	}
+	// Each page of rows is centered on its own, since a page of wide icons is shorter.
+	rowTop_.assign(rowHeight_.size(), 0.f);
+	for (size_t first = 0; first < rowHeight_.size(); first += rows_) {
+		const size_t last = std::min(rowHeight_.size(), first + rows_);
+		float height = (last - first - 1) * 20.f;
+		for (size_t r = first; r < last; ++r) {
+			height += rowHeight_[r] + titleSpace;
+		}
+		float y = 112 + (HEIGHT - 200 - height) / 2.f;
+		for (size_t r = first; r < last; ++r) {
+			rowTop_[r] = y;
+			y += rowHeight_[r] + titleSpace + 20.f;
+		}
+	}
 }
 
 SDL_FRect Launcher::CoverRect(int index) const {
-	if (view_ == 0) {
-		const float slot = index - recentPosition_;
-		const float focus = std::max(0.f, 1.f - std::abs(slot));
-		const float width = 200 + 40 * focus;
-		return {40 + slot * 218 + std::clamp(slot, 0.f, 1.f) * 38, 126, width, width * 1.5f};
+	if (index < 0 || index >= (int)cells_.size()) {
+		return {};
 	}
-	const int coverHeight = std::min((HEIGHT - 112 - 88 - (rows_ - 1) * 20 - rows_ * (titles_ ? 28 : 0)) / rows_,
-									 (WIDTH - 112 - (columns_ - 1) * 32) / columns_ * 3 / 2);
-	const int coverWidth = coverHeight * 2 / 3;
-	const int page = selection_ / (columns_ * rows_);
-	const int position = index - page * columns_ * rows_;
-	const int gridWidth = columns_ * coverWidth + (columns_ - 1) * 32;
-	const int gridHeight = rows_ * (coverHeight + (titles_ ? 28 : 0)) + (rows_ - 1) * 20;
-	return {(WIDTH - gridWidth) / 2.f + position % columns_ * (coverWidth + 32),
-			112 + (HEIGHT - 200 - gridHeight) / 2.f + position / columns_ * (coverHeight + (titles_ ? 28 : 0) + 20), (float)coverWidth,
-			(float)coverHeight};
+	const bool wide = cells_[index].wide;
+	if (view_ == 0) {
+		const int count = (int)cells_.size();
+		const float position = std::clamp(recentPosition_, 0.f, (float)(count - 1));
+		const int base = (int)position, next = std::min(base + 1, count - 1);
+		const float t = position - base;
+		auto restWidth = [&](int i) { return cells_[i].wide ? RECENT_ICON_WIDTH : RECENT_COVER_WIDTH; };
+		const float anchor = recentOffsets_[base] + (recentOffsets_[next] - recentOffsets_[base]) * t;
+		const float focusedWidth = restWidth(base) + (restWidth(next) - restWidth(base)) * t;
+		const float slot = index - recentPosition_;
+		const float scale = 1.f + .2f * std::max(0.f, 1.f - std::abs(slot));
+		const float width = restWidth(index) * scale;
+		const float coverHeight = RECENT_COVER_WIDTH * 1.5f * scale;
+		const float height = wide ? width * ICON_ASPECT : coverHeight;
+		// Bottoms line up with the box art next to it.
+		return {40 + recentOffsets_[index] - anchor + std::clamp(slot, 0.f, 1.f) * .19f * focusedWidth, 126 + coverHeight - height, width, height};
+	}
+	const GridCell &cell = cells_[index];
+	const float width = wide ? coverWidth_ * 2 + 32.f : (float)coverWidth_;
+	const float height = wide ? std::round(width * ICON_ASPECT) : (float)coverHeight_;
+	const float gridWidth = columns_ * coverWidth_ + (columns_ - 1) * 32.f;
+	return {(WIDTH - gridWidth) / 2.f + cell.column * (coverWidth_ + 32.f), rowTop_[cell.row] + rowHeight_[cell.row] - height, width, height};
+}
+
+int Launcher::GridPageOf(int index) const {
+	return index >= 0 && index < (int)cells_.size() ? cells_[index].row / rows_ : 0;
+}
+
+bool Launcher::GridTopRow(int index) const {
+	return index < 0 || index >= (int)cells_.size() || cells_[index].row % rows_ == 0;
+}
+
+int Launcher::GridNearestInRow(int selection, int row) const {
+	if (row < 0 || row >= (int)rowHeight_.size()) {
+		return selection;
+	}
+	auto center = [&](int i) { return cells_[i].column + (cells_[i].wide ? 1.f : .5f); };
+	const float target = center(selection);
+	int best = selection;
+	float distance = 1e9f;
+	for (int i = 0; i < (int)cells_.size(); ++i) {
+		if (cells_[i].row == row && std::abs(center(i) - target) < distance) {
+			distance = std::abs(center(i) - target);
+			best = i;
+		}
+	}
+	return best;
+}
+
+int Launcher::GridMove(int selection, int direction) const {
+	const int count = (int)cells_.size();
+	if (count == 0) {
+		return 0;
+	}
+	selection = std::clamp(selection, 0, count - 1);
+	if (std::abs(direction) == 1) {
+		return std::clamp(selection + direction, 0, count - 1);
+	}
+	return GridNearestInRow(selection, cells_[selection].row + (direction > 0 ? 1 : -1));
+}
+
+int Launcher::GridPage(int selection, int direction) const {
+	const int count = (int)cells_.size();
+	if (count == 0) {
+		return 0;
+	}
+	selection = std::clamp(selection, 0, count - 1);
+	const int rows = (int)rowHeight_.size();
+	const int page = cells_[selection].row / rows_;
+	if (direction < 0 && page == 0) {
+		return selection;
+	}
+	if (direction > 0 && page == (rows - 1) / rows_) {
+		return count - 1;
+	}
+	return GridNearestInRow(selection, std::clamp(cells_[selection].row + direction * rows_, 0, rows - 1));
 }
 
 void Launcher::QueueArtwork(Entry &entry, bool background) {
@@ -2830,6 +2979,12 @@ void Launcher::PumpArtwork() {
 }
 
 void Launcher::InvalidateArtwork(Entry &entry) {
+	entry.coverArt = File::Exists(Path(std::string(ART_DIRECTORY) + "/" + entry.key + ".cover.png"));
+	for (Entry &game : games_) {
+		if (game.key == entry.key) {
+			game.coverArt = entry.coverArt;
+		}
+	}
 	for (const char *suffix : {".cover", ".background"}) {
 		++artRevisions_[entry.key + suffix];
 		pendingArt_.erase(entry.key + suffix);
@@ -2870,6 +3025,7 @@ void Launcher::Cover(Entry &entry, SDL_FRect rect, bool selected) {
 }
 
 void Launcher::RenderLibrary() {
+	LayoutLibrary();
 	Background();
 	const char *labels[] = {"Recent", "All games", "Favorites"};
 	float x = 40;
@@ -2908,9 +3064,19 @@ void Launcher::RenderLibrary() {
 		} else {
 			recentPosition_ += (selection_ - recentPosition_) * .24f;
 		}
-		const int perPage = columns_ * rows_;
-		const int first = view_ == 0 ? std::max(0, (int)std::floor(recentPosition_) - 1) : selection_ / perPage * perPage;
-		const int last = std::min((int)visible_.size(), view_ == 0 ? (int)std::ceil(recentPosition_) + 6 : first + perPage);
+		const int count = (int)visible_.size();
+		const int page = GridPageOf(selection_);
+		int first = std::max(0, (int)std::floor(recentPosition_) - 1);
+		int last = std::min(count, (int)std::ceil(recentPosition_) + 6);
+		if (view_ != 0) {
+			first = last = selection_;
+			while (first > 0 && GridPageOf(first - 1) == page) {
+				--first;
+			}
+			while (last < count && GridPageOf(last) == page) {
+				++last;
+			}
+		}
 		for (int i = first; i < last; ++i) {
 			Entry &entry = games_[visible_[i]];
 			const SDL_FRect rect = CoverRect(i);
@@ -2936,7 +3102,7 @@ void Launcher::RenderLibrary() {
 			Text(x - scroll, 440, title, 26);
 			SDL_SetRenderClipRect(renderer_, nullptr);
 		} else {
-			for (int i = first + perPage; i < std::min((int)visible_.size(), first + perPage * 2); ++i) {
+			for (int i = last; i < count && GridPageOf(i) == page + 1; ++i) {
 				QueueArtwork(games_[visible_[i]], false);
 			}
 		}
@@ -7214,7 +7380,8 @@ Result Launcher::Run() {
 		SDL_Event event{};
 		while (Poll(&event, true)) {
 			auto pageLibrary = [&](int direction) {
-				selection_ = LibraryPage(selection_, direction, columns_, rows_, (int)visible_.size(), view_ == 0);
+				selection_ = view_ == 0 ? LibraryPage(selection_, direction, columns_, rows_, (int)visible_.size(), true)
+										: GridPage(selection_, direction);
 				headerFocus_ = false;
 			};
 			if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
@@ -7278,12 +7445,12 @@ Result Launcher::Run() {
 					headerFocus_ = false;
 				}
 			} else if (direction && !visible_.empty()) {
-				if (direction == -2 && (view_ == 0 || selection_ % (columns_ * rows_) < columns_)) {
+				if (direction == -2 && (view_ == 0 || GridTopRow(selection_))) {
 					headerFocus_ = true;
 					headerSelection_ = view_;
 				} else {
 					selection_ = view_ == 0 ? std::clamp(selection_ + (direction > 0 ? 1 : -1), 0, (int)visible_.size() - 1)
-											: LibraryMove(selection_, direction, columns_, rows_, (int)visible_.size());
+											: GridMove(selection_, direction);
 					Sound(0);
 				}
 			}
@@ -7316,7 +7483,7 @@ Result Launcher::Run() {
 					}
 				} else {
 					for (int i = 0; i < (int)visible_.size(); ++i) {
-						if (view_ != 0 && i / (columns_ * rows_) != selection_ / (columns_ * rows_)) {
+						if (view_ != 0 && GridPageOf(i) != GridPageOf(selection_)) {
 							continue;
 						}
 						SDL_FPoint point{x, y};
