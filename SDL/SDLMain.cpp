@@ -3074,6 +3074,8 @@ int main(int argc, char *argv[]) {
 		CreateGameWindow();
 	}
 
+	// On macOS, SDL_SetWindowIcon replaces the Dock icon, which should come from the bundle.
+#if !PPSSPP_PLATFORM(MAC)
 	char iconPath[PATH_MAX];
 #if defined(ASSETS_DIR)
 	snprintf(iconPath, PATH_MAX, "%sui_images/icon.png", ASSETS_DIR);
@@ -3100,6 +3102,7 @@ int main(int argc, char *argv[]) {
 		free(imageData);
 		imageData = NULL;
 	}
+#endif
 
 #if !PPSSPP_PLATFORM(SWITCH)
 	// OK, we have a valid graphics backend selected. Let's clear the failures.

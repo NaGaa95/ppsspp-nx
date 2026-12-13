@@ -417,6 +417,8 @@ bool FramebufferManagerCommon::PerformWriteStencilFromMemory(u32 addr, int size,
 		return false;
 
 	dstBuffer->stencilFromAlphaPending = false;
+	dstBuffer->convertedFromSeq = -1;
+	textureCache_->InvalidateDepalPasses(dstBuffer);
 	DiscardFramebufferCopy();
 
 	if (usedBits == 0) {

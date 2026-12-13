@@ -741,14 +741,16 @@ static int DepthTileWidth(const DepthDraw &draw) {
 	return std::min((int)draw.depthStride, 480);
 }
 
-DepthRasterWorker::DepthRasterWorker(int maxVerts, int maxIndices, int numTiles) : maxVerts_(maxVerts), maxIndices_(maxIndices), tiles_(std::max(numTiles, 1)) {
+DepthRasterWorker::DepthRasterWorker(int maxVerts, int maxIndices, int numTiles) : maxVerts_(maxVerts), maxIndices_(maxIndices), tiles_(threaded_ ? std::max(numTiles, 1) : 1) {
 	for (TileThread &tile : tiles_) {
 		// x, y and z, each with room for a group of four triangles past the end.
 		tile.screenVerts = (int *)AllocateMemoryPages((maxVerts_ * sizeof(int) + 384) * 3, MEM_PROT_READ | MEM_PROT_WRITE);
 	}
 	current_ = NewBatch();
-	for (int i = 0; i < (int)tiles_.size(); ++i) {
-		tiles_[i].thread = std::thread([this, i] { Run(i); });
+	if (threaded_) {
+		for (int i = 0; i < (int)tiles_.size(); ++i) {
+			tiles_[i].thread = std::thread([this, i] { Run(i); });
+		}
 	}
 }
 
@@ -759,8 +761,10 @@ DepthRasterWorker::~DepthRasterWorker() {
 		quit_ = true;
 	}
 	work_.notify_all();
-	for (TileThread &tile : tiles_) {
-		tile.thread.join();
+	if (threaded_) {
+		for (TileThread &tile : tiles_) {
+			tile.thread.join();
+		}
 	}
 	for (DepthBatch *batch : all_) {
 		FreeBatch(batch);
@@ -817,6 +821,17 @@ void DepthRasterWorker::SubmitIfReady() {
 
 void DepthRasterWorker::Submit() {
 	if (current_->draws.empty()) {
+		return;
+	}
+	if (!threaded_) {
+		double cull = 0.0, raster = 0.0;
+		Rasterize(*current_, 0, &cull, &raster);
+		std::lock_guard<std::mutex> guard(mutex_);
+		cullTime_ += cull;
+		rasterTime_ += raster;
+		current_->draws.clear();
+		current_->vertexCount = 0;
+		current_->indexCount = 0;
 		return;
 	}
 	// Wipeout submits about 40 a frame. Past this many, wait for one to come back.

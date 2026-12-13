@@ -1858,7 +1858,7 @@ bool NativeKey(const KeyInput &key) {
 	System_Notify(SystemNotification::ACTIVITY);
 
 	// VR actions
-	if ((IsVREnabled() || g_Config.bForceVR) && !UpdateVRKeys(key)) {
+	if (IsVREnabled() && !UpdateVRKeys(key)) {
 		return false;
 	}
 
@@ -2060,7 +2060,7 @@ bool NativeKey(const KeyInput &key) {
 
 void NativeAxis(const AxisInput *axes, size_t count) {
 	// VR actions
-	if ((IsVREnabled() || g_Config.bForceVR) && !UpdateVRAxis(axes, count)) {
+	if (IsVREnabled() && !UpdateVRAxis(axes, count)) {
 		return;
 	}
 

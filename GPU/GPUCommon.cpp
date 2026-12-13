@@ -28,6 +28,7 @@
 #include "Core/HLE/sceKernelInterrupt.h"
 #include "Core/HLE/sceDisplay.h"
 #include "Core/HLE/sceGe.h"
+#include "Core/HLE/sceCtrl.h"
 #include "Core/HLE/scePower.h"
 #include "Core/Util/PPGeDraw.h"
 #include "Core/MemMapHelpers.h"
@@ -73,6 +74,9 @@ void GPUCommon::BeginHostFrame(const DisplayLayoutConfig &config) {
 
 	// TODO: Assume config may have changed - maybe move to resize.
 	gstate_c.Dirty(DIRTY_ALL);
+
+	// Holding Screen shows the game's own view (on VR, the flat view). DIRTY_ALL above picks up a change.
+	gstate_c.projectionHacksSuspended = (__CtrlPeekButtons() & CTRL_SCREEN) != 0;
 
 	UpdateCmdInfo();
 
@@ -294,6 +298,20 @@ u32 GPUCommon::VideoRowBytesFrom(u32 addr, u32 rowBytes) const {
 
 void GPUCommon::NoteVideoRange(u32 addr, u32 size, u32 rowBytes) {
 	addr &= 0x3FFFFFFF;
+	// A copy that touches or overlaps a copied range extends it. Infected copies each converted
+	// frame into VRAM one row per sceDmacMemcpy, and as separate ranges the texture clamp only saw
+	// the first row (VideoBytesFrom), so every row of the video showed that one.
+	if (rowBytes == 0) {
+		for (VideoInfo &info : videos_) {
+			if (info.rowBytes == 0 && addr <= info.addr + info.size && info.addr <= addr + size) {
+				const u32 end = std::max(info.addr + info.size, addr + size);
+				info.addr = std::min(info.addr, addr);
+				info.size = end - info.addr;
+				info.flips = gpuStats.totals.numFlips;
+				return;
+			}
+		}
+	}
 	// A game blits its video frame every displayed frame while waiting for the next one, so the
 	// same few buffers arrive over and over. Refresh the one we already have rather than stacking
 	// a duplicate per frame - IsVideo() scans this linearly.
@@ -2950,7 +2968,8 @@ void GPUCommon::UpdateMatrixProducts() {
 	// Compute any dirty product matrices.
 	if (gstate_c.IsDirty(DIRTY_VIEW_PROJ_MATRIX)) {
 		Mat4x3F32 view(gstate.viewMatrix);
-		Mat4F32 proj(gstate.projMatrix);
+		float temp[16];
+		Mat4F32 proj(GetRenderProjMatrix(temp));
 		Mul4x3By4x4(view, proj).Store(gstate_c.viewproj);
 	}
 

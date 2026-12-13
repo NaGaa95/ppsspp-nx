@@ -157,6 +157,10 @@ struct VirtualFramebuffer {
 	int colorBindSeq;
 	int depthBindSeq;
 
+	// Set when a texture read made this from another framebuffer in a different format: that one's colorBindSeq
+	// then. While nothing has written to this one since, there's nothing in it to copy back.
+	int convertedFromSeq = -1;
+
 	// These are mainly used for garbage collection purposes and similar.
 	// Cannot be used to determine new-ness against a similar other buffer, since they are
 	// only at frame granularity. Although, can be used to check for -1 to see if they have ever
@@ -565,16 +569,21 @@ public:
 	void DiscardDepthCopy() {
 		depthCopy_ = nullptr;
 	}
-	// The target hasn't changed, but texturing from it should see the latest drawing.
-	void DiscardSelfTextureCopy() {
-		currentFramebufferCopy_ = nullptr;
+	// For Bugs::EQUAL_DEPTH_TEST_BROKEN: whether a draw has written new depth since the current render pass started.
+	void NotifyNewRenderPass() {
+		depthWrittenInPass_ = false;
 	}
+	void NotifyDepthWritten() {
+		depthWrittenInPass_ = true;
+	}
+	bool DepthWrittenInPass() const {
+		return depthWrittenInPass_;
+	}
+	// The target hasn't changed, but texturing from it should see the latest drawing. With SelfTextureShareCopy,
+	// we know where that is, so the copy can still be used for the rest.
+	void NotifyTexFlush();
 	bool HasSelfTextureCopy() const {
 		return currentFramebufferCopy_ != nullptr;
-	}
-	// A draw into the current render target after the self-texturing copy was taken.
-	void NoteDrawAfterSelfTextureCopy(const DrawnBounds &bounds) {
-		drawnSinceSelfTextureCopy_.Add(bounds);
 	}
 	// Call before a draw to the current render target.
 	void CheckMaskCopy(const VirtualFramebuffer *vfb) {
@@ -719,8 +728,8 @@ protected:
 	std::vector<DecimatedFramebuffer> recentlyDecimated_;
 
 	Draw::Framebuffer *currentFramebufferCopy_ = nullptr;
-	// What's been drawn over the render target since currentFramebufferCopy_ was taken, in its pixels.
-	DrawnBounds drawnSinceSelfTextureCopy_{};
+	// There's been a TEXFLUSH since currentFramebufferCopy_ was taken. See NotifyTexFlush.
+	bool selfTextureCopyFlushed_ = false;
 	// A draw with a write mask only reads the bits the mask keeps, and doesn't change them. So while the same
 	// mask draws on, without blending or a logic op, one copy serves every draw: DBZ Tenkaichi Tag Team draws
 	// its shadows one bit at a time, which took a copy per flush.
@@ -731,6 +740,7 @@ protected:
 	// See BindDepthCopyAsTexture.
 	Draw::Framebuffer *depthCopy_ = nullptr;
 	const VirtualFramebuffer *depthCopyVfb_ = nullptr;
+	bool depthWrittenInPass_ = false;
 
 	// The range of PSP memory that may contain FBOs.  So we can skip iterating.
 	u32 framebufColorRangeEnd_ = 0;
