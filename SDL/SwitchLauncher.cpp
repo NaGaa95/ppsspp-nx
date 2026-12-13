@@ -357,6 +357,7 @@ struct Row {
 		toggle = state;
 	}
 	bool OpensPage() const { return value == ">" || value == "+"; }
+	bool HasInfo() const { return !description.empty() || !OpensPage(); }
 	std::string label;
 	std::string value;
 	std::function<void(int)> change;
@@ -3452,7 +3453,7 @@ int Launcher::Rows(UiText rawtitleView, const std::function<std::vector<Row>()> 
 				break;
 			}
 			Row &row = rows[selection];
-			if (page.hints.empty() && Button(event, SDL_GAMEPAD_BUTTON_NORTH, SDLK_X)) {
+			if (page.hints.empty() && row.HasInfo() && Button(event, SDL_GAMEPAD_BUTTON_NORTH, SDLK_X)) {
 				Message(row.label, !row.description.empty() ? row.description
 								   : title == row.label		? row.value
 															: StringFromFormat(Tr("%s\n\n%s\nCurrent value: %s").data(), title.c_str(),
@@ -3493,7 +3494,9 @@ int Launcher::Rows(UiText rawtitleView, const std::function<std::vector<Row>()> 
 			if (row.change && row.enabled && !row.OpensPage() && !row.toggle) {
 				hints += "        Left / Right  " + std::string(Tr("Change"));
 			}
-			hints += "        X  " + std::string(Tr("Info"));
+			if (row.HasInfo()) {
+				hints += "        X  " + std::string(Tr("Info"));
+			}
 			if (row.reset) {
 				hints += "        Y  " + std::string(Tr("Reset"));
 			}
@@ -4242,13 +4245,29 @@ void Launcher::ChangeLanguage() {
 
 void Launcher::Shaders() {
 	ReloadAllPostShaderInfo(nullptr);
+	auto shaderLabel = [](const std::string &section) {
+		for (const auto &shader : GetAllPostShaderInfo()) {
+			if (shader.section == section) {
+				return std::string(g_i18nrepo.T(I18NCat::POSTSHADERS, shader.section, shader.name));
+			}
+		}
+		return section;
+	};
+	auto textureShaderLabel = [](const std::string &section) {
+		for (const auto &shader : GetAllTextureShaderInfo()) {
+			if (shader.section == section) {
+				return std::string(g_i18nrepo.T(I18NCat::TEXTURESHADERS, shader.section, shader.name));
+			}
+		}
+		return std::string(Tr(section));
+	};
 	Rows("Post-processing and texture shaders", [&] {
 		std::vector<Row> rows;
 		for (size_t index = 0; index < g_Config.vPostShaderNames.size(); ++index) {
 			const std::string name = g_Config.vPostShaderNames[index];
 			rows.push_back(
-				{name, ">", [&, name, index](int) {
-					 Rows(name, [&] {
+				{shaderLabel(name), ">", [&, name, index](int) {
+					 Rows(shaderLabel(name), [&] {
 						 std::vector<Row> options;
 						 for (const auto *shader : GetPostShaderChain(name)) {
 							 for (int i = 0; i < 4; ++i) {
@@ -4260,7 +4279,7 @@ void Launcher::Shaders() {
 								 if (!g_Config.mPostShaderSetting.count(key)) {
 									 g_Config.mPostShaderSetting[key] = setting.value;
 								 }
-								 options.push_back({setting.name, StringFromFormat("%.2f", g_Config.mPostShaderSetting[key]),
+								 options.push_back({g_i18nrepo.T(I18NCat::POSTSHADERS, setting.name), StringFromFormat("%.2f", g_Config.mPostShaderSetting[key]),
 													[this, key, setting](int d) {
 														float &value = g_Config.mPostShaderSetting[key];
 														if (!d) {
@@ -4308,7 +4327,7 @@ void Launcher::Shaders() {
 									continue;
 								}
 								names.push_back(shader.section);
-								choices.push_back({std::string(GetI18NCategory(I18NCat::POSTSHADERS)->T(shader.section, shader.name)), ""});
+								choices.push_back({shaderLabel(shader.section), ""});
 							}
 							const int selected = Rows("Postprocessing shaders", [&] { return choices; });
 							if (selected >= 0) {
@@ -4316,7 +4335,7 @@ void Launcher::Shaders() {
 								FixPostShaderOrder(&g_Config.vPostShaderNames);
 							}
 						}});
-		rows.push_back({"Texture scaling shader", g_Config.sTextureShaderName, [&](int) {
+		rows.push_back({"Texture scaling shader", textureShaderLabel(g_Config.sTextureShaderName), [&](int) {
 							std::vector<std::string> choices{std::string(Tr("Off"))};
 							std::vector<std::string> names{"Off"};
 							for (const auto &shader : GetAllTextureShaderInfo()) {
@@ -4324,7 +4343,7 @@ void Launcher::Shaders() {
 									continue;
 								}
 								names.push_back(shader.section);
-								choices.push_back(shader.name);
+								choices.push_back(textureShaderLabel(shader.section));
 							}
 							const int current = (int)(std::find(names.begin(), names.end(), g_Config.sTextureShaderName) - names.begin());
 							const int selected = Choose("Texture scaling shader", choices, current < (int)names.size() ? current : 0);
