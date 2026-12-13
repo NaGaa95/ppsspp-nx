@@ -150,6 +150,8 @@ int main() {
 	assert(WithoutMnemonics("Save && load") == "Save & load");
 	assert(WithoutMnemonics("Library & storage") == "Library & storage");
 	assert(WithoutMnemonics("Ré&initialiser") == "Réinitialiser");
+	assert(WithoutMnemonics("リセット (&E)") == "リセット");
+	assert(WithoutMnemonics("保存(&S)...") == "保存...");
 
 	assert(SliderValue(334.1f, 0, 1000, 1) == 334);
 	assert(SliderValue(-10, 0, 1000, 1) == 0);

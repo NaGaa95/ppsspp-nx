@@ -179,8 +179,19 @@ std::string_view Tr(std::string_view english) {
 	if (found != values.end()) {
 		return PlainTranslation(found->second.text);
 	}
-	for (size_t i = 0; i < (size_t)I18NCat::CATEGORY_COUNT; ++i) {
-		const auto category = GetI18NCategory((I18NCat)i);
+	// Dialog has the words every screen uses. DesktopUI is a menu bar, where words like "Reset" mean something else.
+	static const std::vector<I18NCat> categories = [] {
+		std::vector<I18NCat> order{I18NCat::DIALOG};
+		for (size_t i = 0; i < (size_t)I18NCat::CATEGORY_COUNT; ++i) {
+			if ((I18NCat)i != I18NCat::DIALOG && (I18NCat)i != I18NCat::DESKTOPUI) {
+				order.push_back((I18NCat)i);
+			}
+		}
+		order.push_back(I18NCat::DESKTOPUI);
+		return order;
+	}();
+	for (const I18NCat cat : categories) {
+		const auto category = GetI18NCategory(cat);
 		if (!category) {
 			continue;
 		}
@@ -4159,8 +4170,8 @@ void Launcher::Updates() {
 			Round(220, 348, (WIDTH - 440) * ratio, 12, 6, palette_.accent);
 			Center(WIDTH / 2, 388, NiceSizeFormat(snapshot.downloaded) + " / " + NiceSizeFormat(snapshot.total), 22);
 		}
-		Footer(snapshot.state == SwitchUpdateState::UpdateAvailable ? "A  Download and install        X  Release notes        B  Back"
-																	: "A  Check again        X  Release notes        B  Cancel / Back");
+		Footer(snapshot.state == SwitchUpdateState::UpdateAvailable ? "A  Download        X  Release notes        B  Back"
+																	: "A  Check for updates        X  Release notes        B  Back");
 		Present();
 	}
 }
@@ -4361,7 +4372,7 @@ void Launcher::Shaders() {
 void Launcher::DisplayLayoutSettings() {
 	DisplayLayoutConfig &layout = g_Config.displayLayoutLandscape;
 	ReloadAllOverlayInfo();
-	static const char *const rotationNames[] = {"Landscape", "Portrait", "Landscape reversed", "Portrait reversed"};
+	static const char *const rotationNames[] = {"Landscape", "Portrait", "Landscape Reversed", "Portrait Reversed"};
 	static constexpr int rotationValues[] = {
 		ROTATION_LOCKED_HORIZONTAL,
 		ROTATION_LOCKED_VERTICAL,
