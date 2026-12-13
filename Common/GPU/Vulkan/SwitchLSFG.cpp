@@ -19,9 +19,14 @@
 #include <string>
 #include <vector>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 namespace
 {
 constexpr const char* kShaderDllPath = "/switch/ppsspp-nx/lsfg/Lossless.dll";
+// The folder homebrew share Lossless.dll in: looked in first.
+constexpr const char* kSharedShaderDllPath = "sdmc:/config/lsfg/Lossless.dll";
 
 std::atomic_bool s_prepared{false};
 std::atomic_bool s_installed{false};
@@ -176,7 +181,7 @@ bool TryCreateRuntime(VkQueue queue)
 		.extent = s_extent,
 		.swapchain_images = s_swapchainImages.data(),
 		.swapchain_image_count = static_cast<uint32_t>(s_swapchainImages.size()),
-		.shader_dll_path = kShaderDllPath,
+		.shader_dll_path = SwitchLSFG_DllPath(),
 		.flow_scale = s_flowScale,
 		.performance_mode = s_performanceMode,
 	};
@@ -185,10 +190,30 @@ bool TryCreateRuntime(VkQueue queue)
 }
 }
 
+const char* SwitchLSFG_DllPath()
+{
+	return !FileReadable(kSharedShaderDllPath) && FileReadable(kShaderDllPath) ? kShaderDllPath : kSharedShaderDllPath;
+}
+
+bool SwitchLSFG_DllInstalled()
+{
+	return FileReadable(kSharedShaderDllPath) || FileReadable(kShaderDllPath);
+}
+
+void SwitchLSFG_ShareDll()
+{
+	if (FileReadable(kSharedShaderDllPath) || !FileReadable(kShaderDllPath))
+		return;
+	mkdir("sdmc:/config", 0777);
+	mkdir("sdmc:/config/lsfg", 0777);
+	if (std::rename(kShaderDllPath, kSharedShaderDllPath) == 0)
+		rmdir("/switch/ppsspp-nx/lsfg");  // stays when something else is in it
+}
+
 void SwitchLSFG_Configure(bool prepared, float flowScale, bool performanceMode, bool deko3d) {
 	s_flowScale = FlowScale(flowScale);
 	s_performanceMode = performanceMode;
-	const bool installed = FileReadable(kShaderDllPath);
+	const bool installed = SwitchLSFG_DllInstalled();
 	s_installed.store(installed, std::memory_order_release);
 	s_deko3d.store(deko3d, std::memory_order_release);
 	prepared = prepared && installed && (deko3d || EnableNvkNoCbuf());

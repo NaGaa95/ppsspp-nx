@@ -7,6 +7,9 @@
 #include <atomic>
 #include <string>
 
+// Common/GPU/Vulkan/SwitchLSFG.h
+const char *SwitchLSFG_DllPath();
+
 namespace Deko3DLSFG {
 
 struct PreparedShaders {
@@ -16,7 +19,7 @@ struct PreparedShaders {
 };
 
 PreparedShaders PrepareShaders(bool performance, const std::atomic<bool> &cancel,
-							   const std::string &dll = "/switch/ppsspp-nx/lsfg/Lossless.dll",
+							   const std::string &dll = SwitchLSFG_DllPath(),
 #if defined(__SWITCH2__)
 							   const std::string &cacheRoot = "/switch/ppsspp-nx/cache/drako3d/lsfg-1");
 #else

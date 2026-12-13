@@ -48,6 +48,7 @@
 #include "Common/File/DirListing.h"
 #include "Common/File/FileUtil.h"
 #include "Common/File/SwitchStorage.h"
+#include "Common/GPU/Vulkan/SwitchLSFG.h"
 #include "Common/StringUtils.h"
 #include "Common/Data/Text/Parsers.h"
 #include "Common/System/Request.h"
@@ -4176,9 +4177,9 @@ void Launcher::FrameGeneration(Entry *entry) {
 		std::vector<Row> rows{
 			{"LSFG 2x", g_Config.bSwitchFrameGeneration ? "On" : "Off",
 			 [&](int) {
-				 if (!g_Config.bSwitchFrameGeneration && !File::Exists(Path("/switch/ppsspp-nx/lsfg/Lossless.dll"))) {
+				 if (!g_Config.bSwitchFrameGeneration && !SwitchLSFG_DllInstalled()) {
 					 Message("LSFG is not ready",
-							 "Copy your compatible Lossless.dll to /switch/ppsspp-nx/lsfg/ before enabling frame generation.");
+							 "Copy your compatible Lossless.dll to sdmc:/config/lsfg/ before enabling frame generation.");
 					 return;
 				 }
 				 g_Config.bSwitchFrameGeneration = !g_Config.bSwitchFrameGeneration;
@@ -4201,19 +4202,19 @@ void Launcher::FrameGeneration(Entry *entry) {
 							"for 50/60 FPS games, which LSFG then doubles to 120 FPS. Off, the TV keeps its resolution (up to "
 							"4K at 60 Hz) and LSFG doubles 30 FPS games only."))},
 #endif
-			{"Lossless.dll", File::Exists(Path("/switch/ppsspp-nx/lsfg/Lossless.dll")) ? "Installed" : "Not installed",
+			{"Lossless.dll", SwitchLSFG_DllInstalled() ? "Installed" : "Not installed",
 			 [&](int) {
 #if defined(__SWITCH2__)
 				 Message("Lossless Scaling", "Doubles 30 FPS games to 60 FPS, and 60 FPS games to 120 FPS on a 120 Hz display.\n"
-											 "Place your compatible Lossless.dll in /switch/ppsspp-nx/lsfg/.\nThe library is supplied "
+											 "Place your compatible Lossless.dll in sdmc:/config/lsfg/.\nThe library is supplied "
 											 "separately.");
 #else
 				 Message("Lossless Scaling", "Vulkan: doubles supported 30 FPS output to 60 FPS.\nPlace your compatible Lossless.dll in "
-											 "/switch/ppsspp-nx/lsfg/.\nThe library is supplied separately.");
+											 "sdmc:/config/lsfg/.\nThe library is supplied separately.");
 #endif
 			 }},
 		};
-		const bool installed = File::Exists(Path("/switch/ppsspp-nx/lsfg/Lossless.dll"));
+		const bool installed = SwitchLSFG_DllInstalled();
 		rows[0].valueColor = SdlColor(SwitchUI::StatusColor(g_Config.bSwitchFrameGeneration));
 		rows.back().valueColor = SdlColor(SwitchUI::StatusColor(installed));
 		return rows;

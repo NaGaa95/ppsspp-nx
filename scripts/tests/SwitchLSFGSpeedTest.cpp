@@ -24,7 +24,7 @@ unsigned lastCaptured = 0;
 bool installed = true;
 enum { UISTATE_MENU, UISTATE_INGAME } ui = UISTATE_INGAME;
 int GetUIState() { return ui; }
-bool FileReadable(const char *) { return installed; }
+bool SwitchLSFG_DllInstalled() { return installed; }
 bool EnableNvkNoCbuf() { return true; }
 uint64_t MonotonicNs() { return now; }
 struct {

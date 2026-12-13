@@ -2770,12 +2770,12 @@ int main(int argc, char *argv[]) {
 	NativeInit(argc, (const char **)argv, cmdLineOptions, path, external_dir, nullptr);
 
 #if PPSSPP_PLATFORM(SWITCH)
-	File::CreateFullPath(Path("/switch/ppsspp-nx/lsfg"));
+	SwitchLSFG_ShareDll();
 	const bool deko3d = g_Config.iGPUBackend == (int)GPUBackend::DEKO3D;
 	// Vulkan decides when it creates its device, and pays all session (NVK without constant buffers, two more
 	// swapchain images, FIFO): only for a game that has frame generation on.
 	const bool vulkanFrameGeneration = g_Config.iGPUBackend == (int)GPUBackend::VULKAN &&
-		File::Exists(Path("/switch/ppsspp-nx/lsfg/Lossless.dll")) && SwitchBootGameFrameGeneration();
+		SwitchLSFG_DllInstalled() && SwitchBootGameFrameGeneration();
 	SwitchLSFG_Configure(deko3d || vulkanFrameGeneration, g_Config.fSwitchFrameGenerationFlowScale,
 						 g_Config.bSwitchFrameGenerationPerformance, deko3d);
 	SwitchLibrary::Initialize();

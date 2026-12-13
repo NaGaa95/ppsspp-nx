@@ -2,6 +2,12 @@
 
 #include <vulkan/vulkan_core.h>
 
+// Lossless.dll: the one in sdmc:/config/lsfg/, the folder homebrew share, else the one in PPSSPP's own folder.
+const char* SwitchLSFG_DllPath();
+bool SwitchLSFG_DllInstalled();
+// Moves PPSSPP's own Lossless.dll to sdmc:/config/lsfg/, unless one is there already.
+void SwitchLSFG_ShareDll();
+
 void SwitchLSFG_Configure(bool prepared, float flowScale, bool performanceMode, bool deko3d = false);
 // Published by emulation frame timing; render threads consume this atomically.
 void SwitchLSFG_SetFastForward(bool fastForward);

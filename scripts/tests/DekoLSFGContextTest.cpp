@@ -26,10 +26,10 @@ std::atomic_int s_sessionOverride{-1};
 std::atomic_uint32_t s_speedControlState{0};
 float s_flowScale = .25f;
 bool s_performanceMode = true;
-constexpr auto kShaderDllPath = "Lossless.dll";
+const char *SwitchLSFG_DllPath() { return "Lossless.dll"; }
 enum { UISTATE_MENU, UISTATE_INGAME } ui = UISTATE_INGAME;
 int GetUIState() { return ui; }
-bool FileReadable(const char *) { return installed; }
+bool SwitchLSFG_DllInstalled() { return installed; }
 bool EnableNvkNoCbuf() {
 	++nvkChanges;
 	return true;
