@@ -34,6 +34,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 #include <unordered_map>
@@ -275,11 +276,19 @@ struct Entry {
 	std::shared_ptr<GameInfo> info;
 };
 
-// The PSP's ICON0.PNG is 144x80.
-constexpr float ICON_ASPECT = 80.f / 144.f;
 // Recent carousel card widths at rest; the focused one grows by a fifth.
-constexpr float RECENT_COVER_WIDTH = 200.f;
-constexpr float RECENT_ICON_WIDTH = 356.f;
+constexpr float RECENT_COVER_WIDTH = 172.f;
+constexpr float RECENT_ICON_WIDTH = 304.f;
+constexpr float RECENT_TOP = 150.f;
+
+enum class Theme {
+	WAVES,
+	SYMBOLS,
+	CLASSIC,
+};
+// In launcher.ini.
+constexpr const char *THEME_KEYS[] = {"waves", "symbols", "classic"};
+constexpr const char *THEME_NAMES[] = {"PPSSPP 2.0", "PPSSPP 1.x", "Classic"};
 
 struct Texture {
 	SDL_Texture *texture = nullptr;
@@ -332,12 +341,23 @@ struct Card {
 	std::function<void()> open;
 };
 
+// An On/Off value, drawn as a switch.
+struct Toggle {
+	bool on = false;
+};
+
 struct Row {
 	Row() = default;
 	Row(UiText labelText, UiText valueText, std::function<void(int)> action = {}, std::function<void()> restore = {}, bool active = true,
 		std::string help = {})
 		: label((std::string_view)labelText), value((std::string_view)valueText), change(std::move(action)), reset(std::move(restore)),
 		  enabled(active), description(std::move(help)) {}
+	Row(UiText labelText, Toggle state, std::function<void(int)> action, std::function<void()> restore = {}, bool active = true,
+		std::string help = {})
+		: Row(labelText, state.on ? "On" : "Off", std::move(action), std::move(restore), active, std::move(help)) {
+		toggle = state;
+	}
+	bool OpensPage() const { return value == ">" || value == "+"; }
 	std::string label;
 	std::string value;
 	std::function<void(int)> change;
@@ -346,6 +366,13 @@ struct Row {
 	std::string description;
 	SDL_Color valueColor{};
 	SDL_Color labelColor{};
+	std::optional<Toggle> toggle;
+};
+
+// The row a choice list opens from, and the page to keep drawing behind it.
+struct Dropdown {
+	SDL_FRect row{};
+	std::function<void()> draw;
 };
 
 struct RowPage {
@@ -524,6 +551,7 @@ private:
 	bool LoadFonts();
 	bool Frame();
 	void Background();
+	void Waves();
 	void Present(const Path &previewGame = {});
 	void InitAudio();
 	void UpdateGamePreview(const Path &path);
@@ -581,6 +609,8 @@ private:
 	int Rows(UiText title, const std::function<std::vector<Row>()> &build, int initial = -1, RowPage page = {});
 	bool Ask(UiText title, UiText message);
 	int Choose(UiText title, const std::vector<std::string> &choices, int initial = 0);
+	int ChooseFromRow(const Dropdown &anchor, const std::vector<std::string> &choices, int initial);
+	void Switch(int right, int centerY, int height, bool on, bool enabled);
 	bool Prompt(UiText title, std::string *value, bool password = false);
 	std::string Browse(Path directory, bool folder, bool images = false, bool manage = false);
 	void FileManager(Path directory = Path());
@@ -701,7 +731,7 @@ private:
 	std::array<SDL_FRect, 3> tabRects_{};
 	Path xmbPath_;
 	AppletOperationMode operationMode_ = AppletOperationMode_Handheld;
-	bool classic_ = false;
+	Theme theme_ = Theme::WAVES;
 	bool animations_ = true;
 #if defined(__SWITCH2__)
 	bool joyConMouseEnabled_ = true;
@@ -714,22 +744,15 @@ private:
 	int headerSelection_ = 1;
 	int view_ = 1;
 	int selection_ = 0;
-	int columns_ = 6;
-	int rows_ = 2;
-	// Library layout, rebuilt by LayoutLibrary(). A box art cover takes one grid column, a wide icon two.
-	struct GridCell {
-		int row = 0;
-		int column = 0;
-		bool wide = false;
-	};
-	std::vector<GridCell> cells_;
-	std::vector<float> rowTop_;
-	std::vector<float> rowHeight_;
+	int columns_ = 4;
+	int rows_ = 3;
+	// Library layout, rebuilt by LayoutLibrary().
+	LibraryGrid grid_;
+	std::vector<bool> wideCards_;
 	std::vector<float> recentOffsets_;
-	int coverWidth_ = 148;
-	int coverHeight_ = 222;
 	std::string search_;
 	std::map<std::string, int> rowSelections_;
+	const Dropdown *dropdown_ = nullptr;
 	std::array<float, 3> tabOpen_ = {0, 1, 0};
 	float recentPosition_ = -1;
 	StickNavigation stickNavigation_;
@@ -810,6 +833,11 @@ static std::string SectionLabel(std::string_view section) {
 		{"Control", "Controller / Input"},
 		{"SystemParam", "PSP system"},
 		{"Network", "Networking"},
+		{"NetworkChat", "Chat"},
+		{"DisplayLayout", "Display layout & overlays"},
+		{"Shaders", "Post-processing and texture shaders"},
+		{"Firmware", "PSP firmware"},
+		{"DeveloperTools", "Developer tools"},
 		{"Debugger", "Debugging"},
 		{"JIT", "Recompiler"},
 		{"Theme", "Interface"},
@@ -1110,7 +1138,7 @@ void Launcher::RemoteDiscs() {
 					 StartWebServer(WebServerFlags::DISCS);
 				 }
 			 }},
-			{"Share at startup", g_Config.bRemoteShareOnStartup ? "On" : "Off",
+			{"Share at startup", Toggle{g_Config.bRemoteShareOnStartup},
 			 [&](int) { g_Config.bRemoteShareOnStartup = !g_Config.bRemoteShareOnStartup; }},
 			{"Shared files", g_Config.iRemoteISOShareType == (int)RemoteISOShareType::RECENT ? "Recent games" : "Selected folder",
 			 [&](int) {
@@ -1125,7 +1153,7 @@ void Launcher::RemoteDiscs() {
 					 g_Config.sRemoteISOSharedDir = folder;
 				 }
 			 }},
-			{"Manual connection", g_Config.bRemoteISOManual ? "On" : "Off",
+			{"Manual connection", Toggle{g_Config.bRemoteISOManual},
 			 [&](int) { g_Config.bRemoteISOManual = !g_Config.bRemoteISOManual; }},
 			{"Server address", g_Config.sLastRemoteISOServer, [&](int) { Prompt("Server address", &g_Config.sLastRemoteISOServer); }},
 			{"Server port", StringFromInt(g_Config.iLastRemoteISOPort),
@@ -1152,16 +1180,27 @@ void Launcher::RemoteDiscs() {
 }
 
 void Launcher::LoadAtlasArt() {
-	Image image;
-	if (!RasterizeSVGImage("ui_images/images.svg", "I_LOGO", fontScale_, &image)) {
+	auto upload = [&](const char *name, const void *pixels, int width, int height) {
+		SDL_Texture *texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, width, height);
+		if (texture) {
+			SDL_UpdateTexture(texture, nullptr, pixels, width * 4);
+			SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+			atlasArt_[name] = texture;
+		}
+	};
+	Image logo;
+	if (RasterizeSVGImage("ui_images/images.svg", "I_LOGO", fontScale_, &logo)) {
+		upload("I_LOGO", logo.data(), logo.width(), logo.height());
+	} else {
 		ERROR_LOG(Log::System, "Could not load the PPSSPP logo");
-		return;
 	}
-	SDL_Texture *texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, image.width(), image.height());
-	if (texture) {
-		SDL_UpdateTexture(texture, nullptr, image.data(), image.width() * 4);
-		SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
-		atlasArt_["I_LOGO"] = texture;
+	size_t size = 0;
+	const std::unique_ptr<uint8_t[]> file(g_VFS.ReadFile("ui_images/bg.png", &size));
+	int width = 0, height = 0;
+	uint8_t *pixels = file ? DecodeArtwork(std::string((const char *)file.get(), size), &width, &height) : nullptr;
+	if (pixels) {
+		upload("I_BG", pixels, width, height);
+		free(pixels);
 	}
 }
 
@@ -1190,12 +1229,12 @@ void Launcher::StructuredSetting(const ConfigSettingRef &ref) {
 			number("Horizontal position", &position->x, -1.f, 1.f, .01f, defaultPosition.x);
 			number("Vertical position", &position->y, -1.f, 1.f, .01f, defaultPosition.y);
 			number("Scale", &position->scale, .25f, 3.f, .05f, defaultPosition.scale);
-			rows.push_back({"Show", position->show ? "On" : "Off", [position](int) { position->show = !position->show; }});
+			rows.push_back({"Show", Toggle{position->show}, [position](int) { position->show = !position->show; }});
 		} else {
 			auto *button = (ConfigCustomButton *)ptr;
 			CustomKeyData::Sanitize(*button);
-			rows.push_back({"Toggle", button->toggle ? "On" : "Off", [button](int) { button->toggle = !button->toggle; }});
-			rows.push_back({"Repeat", button->repeat ? "On" : "Off", [button](int) { button->repeat = !button->repeat; }});
+			rows.push_back({"Toggle", Toggle{button->toggle}, [button](int) { button->toggle = !button->toggle; }});
+			rows.push_back({"Repeat", Toggle{button->repeat}, [button](int) { button->repeat = !button->repeat; }});
 			rows.push_back({"Icon", StringFromInt(button->image + 1), [button](int d) {
 								button->image = (button->image + (d ? d : 1) + (int)ARRAY_SIZE(CustomKeyData::customKeyImages)) %
 												(int)ARRAY_SIZE(CustomKeyData::customKeyImages);
@@ -1208,7 +1247,7 @@ void Launcher::StructuredSetting(const ConfigSettingRef &ref) {
 				const uint64_t mask = UINT64_C(1) << i;
 				const std::string label(
 					GetI18NCategory(I18NCat::MAPPABLECONTROLS)->T(KeyMap::GetPspButtonName(CustomKeyData::g_customKeyList[i].c)));
-				rows.push_back({label, (button->key & mask) ? "On" : "Off", [button, mask](int) { button->key ^= mask; }});
+				rows.push_back({label, Toggle{(button->key & mask) != 0}, [button, mask](int) { button->key ^= mask; }});
 			}
 		}
 		rows.push_back({"Restore defaults", ">", [ptr](int) { Config::RestoreSettingToDefault(ptr); }});
@@ -1710,7 +1749,14 @@ bool Launcher::Init() {
 		SwitchLibrary::AddSource(homebrew);
 		appearance_->Set("HomebrewDirectory", homebrew.ToString());
 	}
-	appearance_->Get("Classic", &classic_);
+	std::string theme;
+	bool classic = false;
+	if (appearance_->Get("Theme", &theme)) {
+		const auto key = std::find(std::begin(THEME_KEYS), std::end(THEME_KEYS), theme);
+		theme_ = key != std::end(THEME_KEYS) ? (Theme)(key - std::begin(THEME_KEYS)) : Theme::WAVES;
+	} else if (appearance_->Get("Classic", &classic) && classic) {
+		theme_ = Theme::CLASSIC;
+	}
 	appearance_->Get("Animations", &animations_);
 #if defined(__SWITCH2__)
 	appearance_->Get("JoyConMouse", &joyConMouseEnabled_);
@@ -1720,11 +1766,11 @@ bool Launcher::Init() {
 	appearance_->Get("ShowRegionFlags", &showRegions_);
 	appearance_->Get("CheckUpdatesAtBoot", &updateAtBoot_);
 	appearance_->Get("ShowBadges", &badges_);
-	appearance_->Get("Columns", &columns_);
-	appearance_->Get("Rows", &rows_);
+	appearance_->Get("GridColumns", &columns_);
+	appearance_->Get("GridRows", &rows_);
 	appearance_->Get("View", &view_);
-	columns_ = std::clamp(columns_, 3, 8);
-	rows_ = std::clamp(rows_, 1, 3);
+	columns_ = std::clamp(columns_, 2, 6);
+	rows_ = std::clamp(rows_, 1, 4);
 	view_ = std::clamp(view_, 0, 2);
 	for (auto &[key, value] : ini_.GetOrCreateSection("Favorites")->ToMap()) {
 		if (value == "True") {
@@ -1843,10 +1889,10 @@ void Launcher::SelectGraphicsBackend(int backend) {
 }
 
 void Launcher::SaveAppearance() {
-	for (const char *key : {"TextColor", "SecondaryTextColor", "SelectedTextColor", "AccentColor", "Sort", "Sounds"}) {
+	for (const char *key : {"TextColor", "SecondaryTextColor", "SelectedTextColor", "AccentColor", "Sort", "Sounds", "Classic", "Columns", "Rows"}) {
 		appearance_->Delete(key);
 	}
-	appearance_->Set("Classic", classic_);
+	appearance_->Set("Theme", THEME_KEYS[(int)theme_]);
 	appearance_->Set("Animations", animations_);
 #if defined(__SWITCH2__)
 	appearance_->Set("JoyConMouse", joyConMouseEnabled_);
@@ -1856,8 +1902,8 @@ void Launcher::SaveAppearance() {
 	appearance_->Set("ShowRegionFlags", showRegions_);
 	appearance_->Set("CheckUpdatesAtBoot", updateAtBoot_);
 	appearance_->Set("ShowBadges", badges_);
-	appearance_->Set("Columns", columns_);
-	appearance_->Set("Rows", rows_);
+	appearance_->Set("GridColumns", columns_);
+	appearance_->Set("GridRows", rows_);
 	appearance_->Set("View", view_);
 	Section *favorites = ini_.GetOrCreateSection("Favorites");
 	favorites->Clear();
@@ -1944,6 +1990,15 @@ void Launcher::Panel(float x, float y, float w, float h, bool selected) {
 	Round(x, y + 3, w, h, 14, {0, 0, 0, 45});
 	Round(x, y, w, h, 14, selected ? SDL_Color{116, 200, 255, 230} : SDL_Color{83, 105, 132, 100});
 	Round(x + 1, y + 1, w - 2, h - 2, 13, selected ? SDL_Color{28, 69, 92, 245} : SDL_Color{16, 23, 39, 235});
+}
+
+void Launcher::Switch(int right, int centerY, int height, bool on, bool enabled) {
+	const int width = height * 9 / 5, x = right - width, y = centerY - height / 2;
+	const SDL_Color track = !enabled ? SDL_Color{44, 52, 62, 255} : on ? palette_.accent : SDL_Color{58, 68, 82, 255};
+	Round(x, y, width, height, height / 2.f, track);
+	const int inset = std::max(2, height / 8), knob = height - inset * 2;
+	Round(on ? right - inset - knob : x + inset, y + inset, knob, knob, knob / 2.f,
+		  enabled ? SDL_Color{245, 250, 255, 255} : SDL_Color{140, 150, 160, 255});
 }
 
 void Launcher::PageHeader(UiText rawtitle, UiText raweyebrow, UiText rawcontext, UiText rawdetail) {
@@ -2310,16 +2365,23 @@ void Launcher::Icon(int kind, float x, float y, float size, SDL_Color color) {
 }
 
 void Launcher::Background() {
-	Fill(0, 0, WIDTH, HEIGHT, classic_ ? SDL_Color{8, 12, 24, 255} : SDL_Color{36, 77, 117, 255});
-	if (classic_ && !visible_.empty()) {
-		SDL_Texture *background = Artwork(games_[visible_[selection_]], true);
+	constexpr SDL_Color blue{36, 77, 117, 255};
+	Fill(0, 0, WIDTH, HEIGHT, theme_ == Theme::CLASSIC ? SDL_Color{8, 12, 24, 255} : blue);
+	if (theme_ == Theme::CLASSIC) {
+		SDL_Texture *background = visible_.empty() ? nullptr : Artwork(games_[visible_[selection_]], true);
 		if (background) {
 			SDL_SetTextureAlphaMod(background, 120);
 			SDL_FRect destination{0, 0, WIDTH, HEIGHT};
 			ImageFit(background, destination, true);
 			Gradient(destination, {8, 12, 24, 45}, {8, 12, 24, 245});
 		}
-	} else if (!classic_) {
+	} else if (theme_ == Theme::WAVES) {
+		if (SDL_Texture *shade = atlasArt_["I_BG"]) {
+			SDL_SetTextureColorMod(shade, blue.r, blue.g, blue.b);
+			SDL_RenderTexture(renderer_, shade, nullptr, nullptr);
+		}
+		Waves();
+	} else {
 		const float t = animations_ ? SDL_GetTicks() / 1000.f : 0;
 		for (int i = 0; i < WIDTH * HEIGHT / (120 * 120); ++i) {
 			const float x = (i * 467 % WIDTH);
@@ -2343,6 +2405,37 @@ void Launcher::Background() {
 		}
 	}
 	Gradient({0, 0, WIDTH, 140}, {0, 0, 0, 110}, {0, 0, 0, 0});
+}
+
+// The same two waves as WaveAnimation in UI/Background.cpp.
+void Launcher::Waves() {
+	constexpr int steps = 160, rows = 3;
+	constexpr SDL_FColor crest{1, 1, 1, .2f}, clear{1, 1, 1, 0};
+	const double t = animations_ ? SDL_GetTicks() / 1000.0 : 0;
+	for (int wave = 0; wave < 2; ++wave) {
+		std::array<SDL_Vertex, (steps + 1) * rows> vertices;
+		std::array<int, steps * (rows - 1) * 6> indices;
+		for (int i = 0; i <= steps; ++i) {
+			const double x = (double)i * WIDTH / steps;
+			const double height = wave ? sin(x * .0044 + t * .4) * .07 + sin(x * .003 + t * .1) * .02 + sin(x * .001 + t * .3) * .01
+									   : sin(x * .005 + t * .8) * .05 + sin(x * .002 + t * .25) * .02 + sin(x * .001 + t * .3) * .03;
+			const float y = (float)(height + .625) * HEIGHT;
+			// A short fade above the crest smooths its edge.
+			vertices[i * rows] = {{(float)x, y - 3}, clear, {}};
+			vertices[i * rows + 1] = {{(float)x, y}, crest, {}};
+			vertices[i * rows + 2] = {{(float)x, HEIGHT}, clear, {}};
+		}
+		int index = 0;
+		for (int i = 0; i < steps; ++i) {
+			for (int row = 0; row < rows - 1; ++row) {
+				const int a = i * rows + row;
+				for (int vertex : {a, a + rows, a + rows + 1, a, a + rows + 1, a + 1}) {
+					indices[index++] = vertex;
+				}
+			}
+		}
+		SDL_RenderGeometry(renderer_, nullptr, vertices.data(), (int)vertices.size(), indices.data(), (int)indices.size());
+	}
 }
 
 void Launcher::Footer(UiText rawvalue) {
@@ -2654,92 +2747,57 @@ void Launcher::FilterLibrary() {
 }
 
 void Launcher::LayoutLibrary() {
-	const float titleSpace = titles_ ? 28.f : 0.f;
-	coverHeight_ = std::min((HEIGHT - 112 - 88 - (rows_ - 1) * 20 - rows_ * (int)titleSpace) / rows_,
-							(WIDTH - 112 - (columns_ - 1) * 32) / columns_ * 3 / 2);
-	coverWidth_ = coverHeight_ * 2 / 3;
-	const float iconHeight = std::round((coverWidth_ * 2 + 32) * ICON_ASPECT);
-	cells_.assign(visible_.size(), {});
-	rowHeight_.clear();
+	wideCards_.resize(visible_.size());
 	recentOffsets_.assign(visible_.size() + 1, 0.f);
-	int row = 0, column = 0;
 	for (size_t i = 0; i < visible_.size(); ++i) {
-		const bool wide = !games_[visible_[i]].coverArt;
-		const int span = wide ? 2 : 1;
-		if (column + span > columns_) {
-			++row;
-			column = 0;
-		}
-		cells_[i] = {row, column, wide};
-		column += span;
-		if ((int)rowHeight_.size() <= row) {
-			rowHeight_.push_back(0.f);
-		}
-		rowHeight_[row] = std::max(rowHeight_[row], wide ? iconHeight : (float)coverHeight_);
-		recentOffsets_[i + 1] = recentOffsets_[i] + (wide ? RECENT_ICON_WIDTH : RECENT_COVER_WIDTH) + 18.f;
+		wideCards_[i] = !games_[visible_[i]].coverArt;
+		recentOffsets_[i + 1] = recentOffsets_[i] + (wideCards_[i] ? RECENT_ICON_WIDTH : RECENT_COVER_WIDTH) + 18.f;
 	}
-	// Each page of rows is centered on its own, since a page of wide icons is shorter.
-	rowTop_.assign(rowHeight_.size(), 0.f);
-	for (size_t first = 0; first < rowHeight_.size(); first += rows_) {
-		const size_t last = std::min(rowHeight_.size(), first + rows_);
-		float height = (last - first - 1) * 20.f;
-		for (size_t r = first; r < last; ++r) {
-			height += rowHeight_[r] + titleSpace;
-		}
-		float y = 112 + (HEIGHT - 200 - height) / 2.f;
-		for (size_t r = first; r < last; ++r) {
-			rowTop_[r] = y;
-			y += rowHeight_[r] + titleSpace + 20.f;
-		}
-	}
+	grid_ = LayoutLibraryGrid(wideCards_, columns_, rows_, titles_ ? 28.f : 0.f);
 }
 
 SDL_FRect Launcher::CoverRect(int index) const {
-	if (index < 0 || index >= (int)cells_.size()) {
+	const int count = (int)grid_.cells.size();
+	if (index < 0 || index >= count) {
 		return {};
 	}
-	const bool wide = cells_[index].wide;
-	if (view_ == 0) {
-		const int count = (int)cells_.size();
-		const float position = std::clamp(recentPosition_, 0.f, (float)(count - 1));
-		const int base = (int)position, next = std::min(base + 1, count - 1);
-		const float t = position - base;
-		auto restWidth = [&](int i) { return cells_[i].wide ? RECENT_ICON_WIDTH : RECENT_COVER_WIDTH; };
-		const float anchor = recentOffsets_[base] + (recentOffsets_[next] - recentOffsets_[base]) * t;
-		const float focusedWidth = restWidth(base) + (restWidth(next) - restWidth(base)) * t;
-		const float slot = index - recentPosition_;
-		const float scale = 1.f + .2f * std::max(0.f, 1.f - std::abs(slot));
-		const float width = restWidth(index) * scale;
-		const float coverHeight = RECENT_COVER_WIDTH * 1.5f * scale;
-		const float height = wide ? width * ICON_ASPECT : coverHeight;
-		// Bottoms line up with the box art next to it.
-		return {40 + recentOffsets_[index] - anchor + std::clamp(slot, 0.f, 1.f) * .19f * focusedWidth, 126 + coverHeight - height, width, height};
+	if (view_ != 0) {
+		const LibraryCell &cell = grid_.cells[index];
+		return {cell.x, cell.y, cell.width, cell.height};
 	}
-	const GridCell &cell = cells_[index];
-	const float width = wide ? coverWidth_ * 2 + 32.f : (float)coverWidth_;
-	const float height = wide ? std::round(width * ICON_ASPECT) : (float)coverHeight_;
-	const float gridWidth = columns_ * coverWidth_ + (columns_ - 1) * 32.f;
-	return {(WIDTH - gridWidth) / 2.f + cell.column * (coverWidth_ + 32.f), rowTop_[cell.row] + rowHeight_[cell.row] - height, width, height};
+	const float position = std::clamp(recentPosition_, 0.f, (float)(count - 1));
+	const int base = (int)position, next = std::min(base + 1, count - 1);
+	const float t = position - base;
+	auto restWidth = [&](int i) { return wideCards_[i] ? RECENT_ICON_WIDTH : RECENT_COVER_WIDTH; };
+	const float anchor = recentOffsets_[base] + (recentOffsets_[next] - recentOffsets_[base]) * t;
+	const float focusedWidth = restWidth(base) + (restWidth(next) - restWidth(base)) * t;
+	const float slot = index - recentPosition_;
+	const float scale = 1.f + .2f * std::max(0.f, 1.f - std::abs(slot));
+	const float width = restWidth(index) * scale;
+	const float coverHeight = RECENT_COVER_WIDTH * 1.5f * scale;
+	const float height = wideCards_[index] ? width * ICON_ASPECT : coverHeight;
+	// Bottoms line up with the box art next to it.
+	return {40 + recentOffsets_[index] - anchor + std::clamp(slot, 0.f, 1.f) * .19f * focusedWidth, RECENT_TOP + coverHeight - height, width, height};
 }
 
 int Launcher::GridPageOf(int index) const {
-	return index >= 0 && index < (int)cells_.size() ? cells_[index].row / rows_ : 0;
+	return index >= 0 && index < (int)grid_.cells.size() ? grid_.cells[index].row / rows_ : 0;
 }
 
 bool Launcher::GridTopRow(int index) const {
-	return index < 0 || index >= (int)cells_.size() || cells_[index].row % rows_ == 0;
+	return index < 0 || index >= (int)grid_.cells.size() || grid_.cells[index].row % rows_ == 0;
 }
 
 int Launcher::GridNearestInRow(int selection, int row) const {
-	if (row < 0 || row >= (int)rowHeight_.size()) {
+	if (row < 0 || row >= grid_.rowCount) {
 		return selection;
 	}
-	auto center = [&](int i) { return cells_[i].column + (cells_[i].wide ? 1.f : .5f); };
+	auto center = [&](int i) { return grid_.cells[i].x + grid_.cells[i].width / 2; };
 	const float target = center(selection);
 	int best = selection;
 	float distance = 1e9f;
-	for (int i = 0; i < (int)cells_.size(); ++i) {
-		if (cells_[i].row == row && std::abs(center(i) - target) < distance) {
+	for (int i = 0; i < (int)grid_.cells.size(); ++i) {
+		if (grid_.cells[i].row == row && std::abs(center(i) - target) < distance) {
 			distance = std::abs(center(i) - target);
 			best = i;
 		}
@@ -2748,7 +2806,7 @@ int Launcher::GridNearestInRow(int selection, int row) const {
 }
 
 int Launcher::GridMove(int selection, int direction) const {
-	const int count = (int)cells_.size();
+	const int count = (int)grid_.cells.size();
 	if (count == 0) {
 		return 0;
 	}
@@ -2756,24 +2814,23 @@ int Launcher::GridMove(int selection, int direction) const {
 	if (std::abs(direction) == 1) {
 		return std::clamp(selection + direction, 0, count - 1);
 	}
-	return GridNearestInRow(selection, cells_[selection].row + (direction > 0 ? 1 : -1));
+	return GridNearestInRow(selection, grid_.cells[selection].row + (direction > 0 ? 1 : -1));
 }
 
 int Launcher::GridPage(int selection, int direction) const {
-	const int count = (int)cells_.size();
+	const int count = (int)grid_.cells.size();
 	if (count == 0) {
 		return 0;
 	}
 	selection = std::clamp(selection, 0, count - 1);
-	const int rows = (int)rowHeight_.size();
-	const int page = cells_[selection].row / rows_;
+	const int row = grid_.cells[selection].row, page = row / rows_;
 	if (direction < 0 && page == 0) {
 		return selection;
 	}
-	if (direction > 0 && page == (rows - 1) / rows_) {
+	if (direction > 0 && page == (grid_.rowCount - 1) / rows_) {
 		return count - 1;
 	}
-	return GridNearestInRow(selection, std::clamp(cells_[selection].row + direction * rows_, 0, rows - 1));
+	return GridNearestInRow(selection, std::clamp(row + direction * rows_, 0, grid_.rowCount - 1));
 }
 
 void Launcher::QueueArtwork(Entry &entry, bool background) {
@@ -3067,7 +3124,7 @@ void Launcher::RenderLibrary() {
 		const int count = (int)visible_.size();
 		const int page = GridPageOf(selection_);
 		int first = std::max(0, (int)std::floor(recentPosition_) - 1);
-		int last = std::min(count, (int)std::ceil(recentPosition_) + 6);
+		int last = std::min(count, (int)std::ceil(recentPosition_) + 8);
 		if (view_ != 0) {
 			first = last = selection_;
 			while (first > 0 && GridPageOf(first - 1) == page) {
@@ -3084,10 +3141,11 @@ void Launcher::RenderLibrary() {
 			if (titles_ && view_ != 0) {
 				SDL_Rect clip{(int)rect.x - 6, (int)(rect.y + rect.h + 4), (int)rect.w + 12, 36};
 				SDL_SetRenderClipRect(renderer_, &clip);
-				const float overflow = std::max(0.f, TextWidth(entry.title, 20) - rect.w);
+				const int size = wideCards_[i] ? 20 : 17;
+				const float overflow = std::max(0.f, TextWidth(entry.title, size) - rect.w);
 				const float scroll = i == selection_ && animations_ ? overflow * (.5f + .5f * std::sin(SDL_GetTicks() / 1500.f)) : 0;
-				const float x = rect.x + std::max(0.f, (rect.w - TextWidth(entry.title, 20)) / 2) - scroll;
-				Text(x, rect.y + rect.h + 6, entry.title, 20, i == selection_ && !headerFocus_ ? palette_.value : palette_.dim);
+				const float x = rect.x + std::max(0.f, (rect.w - TextWidth(entry.title, size)) / 2) - scroll;
+				Text(x, rect.y + rect.h + 6, entry.title, size, i == selection_ && !headerFocus_ ? palette_.value : palette_.dim);
 				SDL_SetRenderClipRect(renderer_, nullptr);
 			}
 		}
@@ -3095,11 +3153,12 @@ void Launcher::RenderLibrary() {
 			const SDL_FRect rect = CoverRect(selection_);
 			const std::string &title = games_[visible_[selection_]].title;
 			const float x = rect.x + rect.w + 16, width = WIDTH - 40 - x;
-			SDL_Rect clip{(int)x, 440, (int)std::max(0.f, width), 50};
+			const float y = rect.y + rect.h - 44;
+			SDL_Rect clip{(int)x, (int)y, (int)std::max(0.f, width), 50};
 			SDL_SetRenderClipRect(renderer_, &clip);
 			const float overflow = std::max(0.f, TextWidth(title, 26) - width);
 			const float scroll = animations_ ? overflow * (.5f + .5f * std::sin(SDL_GetTicks() / 1500.f)) : 0;
-			Text(x - scroll, 440, title, 26);
+			Text(x - scroll, y, title, 26);
 			SDL_SetRenderClipRect(renderer_, nullptr);
 		} else {
 			for (int i = last; i < count && GridPageOf(i) == page + 1; ++i) {
@@ -3298,10 +3357,13 @@ int Launcher::Rows(UiText rawtitleView, const std::function<std::vector<Row>()> 
 	float touchStart = 0;
 	int touchSelection = selection;
 	bool touchMoved = false;
+	// Choices opened from here drop down from this page's rows.
+	const Dropdown *outerDropdown = std::exchange(dropdown_, nullptr);
 	auto finish = [&](int result) {
 		rowSelections_[std::string(title)] = selection;
 		stickNavigation_.Reset();
 		repeatDirection_ = 0;
+		dropdown_ = outerDropdown;
 		return result;
 	};
 	repeatDirection_ = 0;
@@ -3320,15 +3382,119 @@ int Launcher::Rows(UiText rawtitleView, const std::function<std::vector<Row>()> 
 		const int selectionCount = (int)rows.size() + (page.updateButton ? 1 : 0);
 		selection = std::clamp(selection, 0, selectionCount - 1);
 		const int gap = page.sectionStart > 0 ? sectionGap : 0;
-		const auto layout = LayoutMenuRows((int)rows.size(),
-										   hasPreview				   ? 148
-										   : page.firstSection.empty() ? 104
-																	   : 144,
-										   HEIGHT - (page.updateButton ? 210 : 112), gap, hasPreview && rows.size() <= 12);
-		const int listTop = layout.top, rowHeight = layout.height, visible = layout.visible;
+		const int pageTop = hasPreview ? 148 : page.firstSection.empty() ? 104 : 144;
+		const auto layout = LayoutMenuRows((int)rows.size(), pageTop, HEIGHT - (page.updateButton ? 210 : 80), gap, rows.size() <= 12);
+		const int listTop = hasPreview ? layout.top : pageTop, rowHeight = layout.height, visible = layout.visible;
 		const int columnX = hasPreview ? 360 : 150, columnWidth = hasPreview ? WIDTH - 416 : 980;
 		auto rowY = [&](int index) {
 			return listTop + (index - top) * rowHeight + (page.sectionStart > 0 && index >= page.sectionStart ? sectionGap : 0);
+		};
+		auto scroll = [&] {
+			const int listSelection = std::min(selection, (int)rows.size() - 1);
+			top = std::clamp(top, std::max(0, listSelection - visible + 1), listSelection);
+		};
+		auto draw = [&] {
+			scroll();
+			Background();
+			PageHeader(page.preview && page.eyebrow == "Game menu" ? page.preview->title : title, Tr(page.eyebrow),
+					   page.preview ? page.preview->id : page.context, page.preview ? "PSP" : "");
+			if (hasPreview) {
+				Panel(46, 161, 280, 410);
+				if (page.preview) {
+					Cover(*page.preview, {56, 171, 260, 390}, false);
+				} else if (auto *image = RemoteImage(page.imageUrl)) {
+					ImageFit(image, {56, 171, 260, 390}, false);
+				}
+			}
+			auto section = [&](std::string_view heading, int begin, int end) {
+				const int first = std::max(begin, top), last = std::min(end, top + visible);
+				if (first >= last) {
+					return;
+				}
+				if (first == begin && !heading.empty()) {
+					SectionHeading(Tr(heading), columnX, rowY(first) - 44, columnWidth);
+				}
+				Panel(columnX - 12, rowY(first) - 10, columnWidth + 24, rowY(last - 1) - rowY(first) + rowHeight + 18);
+			};
+			if (page.sectionStart > 0) {
+				section(page.firstSection, 0, page.sectionStart);
+				section(page.secondSection, page.sectionStart, (int)rows.size());
+			} else {
+				section(page.firstSection, 0, (int)rows.size());
+			}
+			const float target = rowY(selection) + 1.f;
+			highlight = !animations_ || highlight < 0 ? target : highlight + (target - highlight) * .3f;
+			if (selection < (int)rows.size()) {
+				Round(columnX, highlight, columnWidth, rowHeight - 2, 4, {28, 69, 92, 255});
+				Fill(columnX, highlight + rowHeight / 5, 3, rowHeight * 3 / 5, palette_.accent);
+			}
+			const int labelX = columnX + (hasPreview ? 24 : 40), valueX = columnX + columnWidth - (hasPreview ? 24 : 40);
+			for (int i = top; i < std::min(top + visible, (int)rows.size()); ++i) {
+				const float y = rowY(i);
+				if (i != selection && i + 1 != page.sectionStart && i + 1 < std::min(top + visible, (int)rows.size())) {
+					Fill(labelX, y + rowHeight - 1, valueX - labelX, 1, {255, 255, 255, 10});
+				}
+				const SDL_Color color = !rows[i].enabled	   ? SDL_Color{100, 110, 125, 255}
+										: rows[i].labelColor.a ? rows[i].labelColor
+															   : palette_.text;
+				const int labelSize = std::min(24, rowHeight * 3 / 5), valueSize = std::min(22, labelSize);
+				const bool opensPage = rows[i].OpensPage();
+				const int switchHeight = std::min(22, (rowHeight - 12) & ~1);
+				const int valueWidth = rows[i].value.empty() ? 0
+									   : rows[i].toggle		 ? switchHeight * 9 / 5 + 20
+									   : opensPage			 ? 36
+															 : std::min(columnWidth / 2, (int)std::ceil(TextWidth(rows[i].value, valueSize))) + 20;
+				const int labelWidth = std::max(1, valueX - labelX - valueWidth);
+				SDL_Rect labelClip{labelX, (int)y, labelWidth, rowHeight};
+				SDL_SetRenderClipRect(renderer_, &labelClip);
+				const float overflow = i == selection ? std::max(0.f, TextWidth(rows[i].label, labelSize) - labelWidth) : 0;
+				const float scroll = animations_ && overflow ? (std::sin(SDL_GetTicks() / 2200.f - 1.5707963f) + 1) * overflow / 2 : 0;
+				Text(labelX - scroll, y + (rowHeight - labelSize * 4 / 3) / 2, rows[i].label, labelSize,
+					 i == selection ? palette_.value : color);
+				SDL_SetRenderClipRect(renderer_, nullptr);
+				if (rows[i].value.empty()) {
+					continue;
+				}
+				const SDL_Color valueColor = !rows[i].enabled	   ? color
+											 : rows[i].valueColor.a ? rows[i].valueColor
+											 : i == selection	   ? palette_.value
+																   : palette_.dim;
+				if (rows[i].toggle) {
+					Switch(valueX, (int)y + rowHeight / 2, switchHeight, rows[i].toggle->on, rows[i].enabled);
+					continue;
+				}
+				if (opensPage) {
+					const float cx = valueX - 7, cy = y + rowHeight / 2.f;
+					if (rows[i].value == "+") {
+						Round(cx - 7, cy - 1, 14, 2, 1, valueColor);
+						Round(cx - 1, cy - 7, 2, 14, 1, valueColor);
+					} else {
+						SDL_SetRenderDrawColor(renderer_, valueColor.r, valueColor.g, valueColor.b, valueColor.a);
+						for (const float offset : {0.f, 1.f}) {
+							const SDL_FPoint points[] = {{cx - 3 + offset, cy - 6}, {cx + 3 + offset, cy}, {cx - 3 + offset, cy + 6}};
+							SDL_RenderLines(renderer_, points, 3);
+						}
+					}
+					continue;
+				}
+				SDL_Rect valueClip{labelX + labelWidth + 20, (int)y, valueX - labelX - labelWidth - 20, rowHeight};
+				SDL_SetRenderClipRect(renderer_, &valueClip);
+				Text(valueX - TextWidth(rows[i].value, valueSize), y + (rowHeight - valueSize * 4 / 3) / 2, rows[i].value, valueSize, valueColor);
+				SDL_SetRenderClipRect(renderer_, nullptr);
+			}
+			if ((int)rows.size() > visible) {
+				const int track = visible * rowHeight, thumb = std::max(16, track * visible / (int)rows.size());
+				Fill(columnX + columnWidth + 16, listTop, 4, track, {40, 44, 54, 255});
+				Fill(columnX + columnWidth + 16, listTop + (track - thumb) * top / std::max(1, (int)rows.size() - visible), 4, thumb,
+					 palette_.accent);
+			}
+			if (page.updateButton) {
+				const bool selected = selection == (int)rows.size();
+				Panel(WIDTH / 2 - 250, HEIGHT - 184, 500, 56, selected);
+				Center(WIDTH / 2, HEIGHT - 172, "Check for updates", 26);
+				const char *status = !updateTask_ ? "Check for the latest release" : updateAvailable_ ? "Update available" : "PPSSPP";
+				Center(WIDTH / 2, HEIGHT - 122, status, 18);
+			}
 		};
 		SDL_Event event{};
 		while (Poll(&event)) {
@@ -3401,13 +3567,17 @@ int Launcher::Rows(UiText rawtitleView, const std::function<std::vector<Row>()> 
 				row.reset();
 				refreshAt = 0;
 			}
-			if ((activate || (page.horizontalChanges && std::abs(direction) == 1)) && row.enabled) {
+			if ((activate || (page.horizontalChanges && std::abs(direction) == 1 && !row.OpensPage())) && row.enabled) {
 				if (!row.change) {
 					Sound(1);
 					return finish(selection);
 				}
 				const uint64_t changeStarted = SDL_GetTicks();
+				scroll();
+				const Dropdown anchor{{(float)columnX, (float)rowY(selection), (float)columnWidth, (float)rowHeight}, draw};
+				dropdown_ = &anchor;
 				row.change(direction);
+				dropdown_ = nullptr;
 				refreshAt = 0;
 				if (SDL_GetTicks() - changeStarted > 200) {
 					enteredAt = SDL_GetTicks();
@@ -3416,90 +3586,16 @@ int Launcher::Rows(UiText rawtitleView, const std::function<std::vector<Row>()> 
 				break;
 			}
 		}
-		const int listSelection = std::min(selection, (int)rows.size() - 1);
-		top = std::clamp(top, std::max(0, listSelection - visible + 1), listSelection);
-		Background();
-		PageHeader(page.preview && page.eyebrow == "Game menu" ? page.preview->title : title, Tr(page.eyebrow),
-				   page.preview ? page.preview->id : page.context, page.preview ? "PSP" : "");
-		if (hasPreview) {
-			Panel(46, 161, 280, 410);
-			if (page.preview) {
-				Cover(*page.preview, {56, 171, 260, 390}, false);
-			} else if (auto *image = RemoteImage(page.imageUrl)) {
-				ImageFit(image, {56, 171, 260, 390}, false);
-			}
-		}
-		auto section = [&](std::string_view heading, int begin, int end) {
-			const int first = std::max(begin, top), last = std::min(end, top + visible);
-			if (first >= last) {
-				return;
-			}
-			if (first == begin && !heading.empty()) {
-				SectionHeading(Tr(heading), columnX, rowY(first) - 44, columnWidth);
-			}
-			Panel(columnX - 12, rowY(first) - 10, columnWidth + 24, rowY(last - 1) - rowY(first) + rowHeight + 18);
-		};
-		if (page.sectionStart > 0) {
-			section(page.firstSection, 0, page.sectionStart);
-			section(page.secondSection, page.sectionStart, (int)rows.size());
-		} else {
-			section(page.firstSection, 0, (int)rows.size());
-		}
-		const float target = rowY(selection) + 1.f;
-		highlight = !animations_ || highlight < 0 ? target : highlight + (target - highlight) * .3f;
-		if (selection < (int)rows.size()) {
-			Round(columnX, highlight, columnWidth, rowHeight - 2, 4, {28, 69, 92, 255});
-			Fill(columnX, highlight + rowHeight / 5, 3, rowHeight * 3 / 5, palette_.accent);
-		}
-		const int labelX = columnX + (hasPreview ? 24 : 40), valueX = columnX + columnWidth - (hasPreview ? 24 : 40);
-		for (int i = top; i < std::min(top + visible, (int)rows.size()); ++i) {
-			const float y = rowY(i);
-			const SDL_Color color = !rows[i].enabled	   ? SDL_Color{100, 110, 125, 255}
-									: rows[i].labelColor.a ? rows[i].labelColor
-														   : palette_.text;
-			const int labelSize = std::min(24, rowHeight * 3 / 5), valueSize = std::min(22, labelSize);
-			const int valueWidth =
-				rows[i].value.empty() ? 0 : std::min(columnWidth / 2, (int)std::ceil(TextWidth(rows[i].value, valueSize))) + 20;
-			const int labelWidth = std::max(1, valueX - labelX - valueWidth);
-			SDL_Rect labelClip{labelX, (int)y, labelWidth, rowHeight};
-			SDL_SetRenderClipRect(renderer_, &labelClip);
-			const float overflow = i == selection ? std::max(0.f, TextWidth(rows[i].label, labelSize) - labelWidth) : 0;
-			const float scroll = animations_ && overflow ? (std::sin(SDL_GetTicks() / 2200.f - 1.5707963f) + 1) * overflow / 2 : 0;
-			Text(labelX - scroll, y + (rowHeight - labelSize * 4 / 3) / 2, rows[i].label, labelSize,
-				 i == selection ? palette_.value : color);
-			SDL_SetRenderClipRect(renderer_, nullptr);
-			if (rows[i].value.empty()) {
-				continue;
-			}
-			SDL_Rect valueClip{labelX + labelWidth + 20, (int)y, valueX - labelX - labelWidth - 20, rowHeight};
-			SDL_SetRenderClipRect(renderer_, &valueClip);
-			Text(valueX - TextWidth(rows[i].value, valueSize), y + (rowHeight - valueSize * 4 / 3) / 2, rows[i].value, valueSize,
-				 rows[i].valueColor.a ? rows[i].valueColor
-				 : i == selection	  ? palette_.value
-									  : palette_.dim);
-			SDL_SetRenderClipRect(renderer_, nullptr);
-		}
-		if ((int)rows.size() > visible) {
-			const int track = visible * rowHeight, thumb = std::max(16, track * visible / (int)rows.size());
-			Fill(columnX + columnWidth + 16, listTop, 4, track, {40, 44, 54, 255});
-			Fill(columnX + columnWidth + 16, listTop + (track - thumb) * top / std::max(1, (int)rows.size() - visible), 4, thumb,
-				 palette_.accent);
-		}
-		if (page.updateButton) {
-			const bool selected = selection == (int)rows.size();
-			Panel(WIDTH / 2 - 250, HEIGHT - 184, 500, 56, selected);
-			Center(WIDTH / 2, HEIGHT - 172, "Check for updates", 26);
-			const char *status = !updateTask_ ? "Check for the latest release" : updateAvailable_ ? "Update available" : "PPSSPP";
-			Center(WIDTH / 2, HEIGHT - 122, status, 18);
-		}
+		draw();
 		if (!page.hints.empty()) {
 			Footer(page.hints);
 		} else if (selection >= (int)rows.size()) {
 			Footer("A  Open        B  Back");
 		} else {
 			const Row &row = rows[selection];
-			std::string hints = "A  " + std::string(Tr(row.change ? "Choose" : "Select"));
-			if (row.change && row.enabled) {
+			const char *action = !row.change ? "Select" : row.OpensPage() ? "Open" : row.toggle ? "Change" : "Choose";
+			std::string hints = "A  " + std::string(Tr(action));
+			if (row.change && row.enabled && !row.OpensPage() && !row.toggle) {
 				hints += "        Left / Right  " + std::string(Tr("Change"));
 			}
 			hints += "        X  " + std::string(Tr("Info"));
@@ -3607,6 +3703,9 @@ int Launcher::Choose(UiText rawtitle, const std::vector<std::string> &choices, i
 	if (choices.empty()) {
 		return -1;
 	}
+	if (dropdown_) {
+		return ChooseFromRow(*dropdown_, choices, initial);
+	}
 	const std::string title((std::string_view)rawtitle);
 	constexpr int width = WIDTH * 3 / 4, rowHeight = 44;
 	const int visible = std::min(8, (int)choices.size()), height = 152 + visible * rowHeight;
@@ -3658,6 +3757,100 @@ int Launcher::Choose(UiText rawtitle, const std::vector<std::string> &choices, i
 			SDL_SetRenderClipRect(renderer_, &clip);
 			Text(x + 32, rowY + 7, choices[i], 24, i == selection ? palette_.value : palette_.text);
 			SDL_SetRenderClipRect(renderer_, nullptr);
+		}
+		Footer("A  Select        B  Back");
+		Present();
+	}
+	return finish(-1);
+}
+
+int Launcher::ChooseFromRow(const Dropdown &anchor, const std::vector<std::string> &choices, int initial) {
+	constexpr float itemHeight = 40, padding = 8, textInset = 20, markSpace = 28;
+	constexpr int maxVisible = 8;
+	const int count = (int)choices.size();
+	const SDL_FRect &row = anchor.row;
+	float widest = 0;
+	for (const std::string &choice : choices) {
+		widest = std::max(widest, TextWidth(choice, 24));
+	}
+	const float width = std::ceil(std::clamp(widest + textInset * 2 + markSpace, 220.f, row.w * .75f));
+	const float x = row.x + row.w - width;
+	const float spaceBelow = HEIGHT - 56 - (row.y + row.h), spaceAbove = row.y - 84;
+	const float wanted = std::min(count, maxVisible) * itemHeight + 2 * padding + 2;
+	const bool below = spaceBelow >= wanted || spaceBelow >= spaceAbove;
+	const int visible = std::clamp((int)(((below ? spaceBelow : spaceAbove) - 2 * padding - 2) / itemHeight), 1, std::min(count, maxVisible));
+	const float height = visible * itemHeight + 2 * padding;
+	const float y = below ? row.y + row.h + 2 : row.y - height - 2;
+	int selection = std::clamp(initial, 0, count - 1), top = std::clamp(selection - visible / 2, 0, count - visible);
+	const int current = initial;
+	float touchStart = 0;
+	int touchTop = 0;
+	bool touchMoved = false;
+	auto finish = [&](int result) {
+		stickNavigation_.Reset();
+		repeatDirection_ = 0;
+		return result;
+	};
+	repeatDirection_ = 0;
+	while (Frame()) {
+		SDL_Event event{};
+		while (Poll(&event)) {
+			if (Back(event)) {
+				return finish(-1);
+			}
+			if (Confirm(event)) {
+				return finish(selection);
+			}
+			const int direction = Navigate(event);
+			if (std::abs(direction) == 2) {
+				selection = (selection + (direction > 0 ? 1 : -1) + count) % count;
+				Sound(0);
+			}
+			if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+				selection = std::clamp(selection - (int)event.wheel.y, 0, count - 1);
+			}
+			if (event.type == SDL_EVENT_FINGER_DOWN) {
+				touchStart = event.tfinger.y;
+				touchTop = top;
+				touchMoved = false;
+			}
+			if (event.type == SDL_EVENT_FINGER_MOTION && (touchMoved || std::abs(event.tfinger.y - touchStart) > 16)) {
+				touchMoved = true;
+				top = std::clamp(touchTop - (int)std::round((event.tfinger.y - touchStart) / itemHeight), 0, count - visible);
+				selection = std::clamp(selection, top, top + visible - 1);
+			}
+			if (event.type == SDL_EVENT_MOUSE_BUTTON_UP || (event.type == SDL_EVENT_FINGER_UP && !touchMoved)) {
+				const float px = event.type == SDL_EVENT_FINGER_UP ? event.tfinger.x : event.button.x;
+				const float py = event.type == SDL_EVENT_FINGER_UP ? event.tfinger.y : event.button.y;
+				if (px < x || px >= x + width || py < y + padding || py >= y + height - padding) {
+					return finish(-1);
+				}
+				return finish(top + (int)((py - y - padding) / itemHeight));
+			}
+		}
+		top = std::clamp(top, std::max(0, selection - visible + 1), selection);
+		anchor.draw();
+		Fill(0, 0, WIDTH, HEIGHT, {0, 0, 0, 70});
+		Round(x + 3, y + 6, width, height, 14, {0, 0, 0, 110});
+		Round(x, y, width, height, 14, palette_.accent);
+		Round(x + 2, y + 2, width - 4, height - 4, 12, {16, 23, 39, 255});
+		for (int i = top; i < top + visible; ++i) {
+			const float itemY = y + padding + (i - top) * itemHeight;
+			if (i == selection) {
+				Round(x + 6, itemY + 2, width - 12, itemHeight - 4, 8, {28, 69, 92, 255});
+			}
+			SDL_Rect clip{(int)(x + textInset), (int)itemY, (int)(width - textInset * 2 - markSpace), (int)itemHeight};
+			SDL_SetRenderClipRect(renderer_, &clip);
+			Text(x + textInset, itemY + 4, choices[i], 24, i == selection ? palette_.value : palette_.text);
+			SDL_SetRenderClipRect(renderer_, nullptr);
+			if (i == current) {
+				Round(x + width - textInset - 10, itemY + itemHeight / 2 - 5, 10, 10, 5, palette_.accent);
+			}
+		}
+		if (count > visible) {
+			const float track = visible * itemHeight, thumb = std::max(12.f, track * visible / count);
+			Fill(x + width - 8, y + padding, 3, track, {40, 44, 54, 255});
+			Fill(x + width - 8, y + padding + (track - thumb) * top / (count - visible), 3, thumb, palette_.accent);
 		}
 		Footer("A  Select        B  Back");
 		Present();
@@ -4124,19 +4317,28 @@ void Launcher::MoveLibraryState(const Path &source, const Path &target) {
 	Save();
 }
 
+static std::string LanguageName(const std::string &code) {
+	const auto &names = GetLangValuesMapping();
+	const auto found = names.find(code);
+	return found == names.end() ? code : found->second.first;
+}
+
 void Launcher::ChangeLanguage() {
 	std::vector<File::FileInfo> files;
 	g_VFS.GetFileListing("lang", &files, "ini");
 	std::vector<std::string> languages;
 	std::vector<Row> rows;
-	const auto &names = GetLangValuesMapping();
+	int current = 0;
 	for (const auto &file : files) {
-		std::string code = file.name.substr(0, file.name.find('.'));
-		auto found = names.find(code);
+		const std::string code = file.name.substr(0, file.name.find('.'));
+		const bool selected = code == g_Config.sLanguageIni;
+		if (selected) {
+			current = (int)languages.size();
+		}
 		languages.push_back(code);
-		rows.push_back({found == names.end() ? code : found->second.first, code == g_Config.sLanguageIni ? "Selected" : ""});
+		rows.push_back({LanguageName(code), selected ? "Selected" : ""});
 	}
-	int choice = Rows("PPSSPP language", [&] { return rows; });
+	const int choice = Rows("PPSSPP language", [&] { return rows; }, current);
 	if (choice >= 0 && g_i18nrepo.LoadIni(languages[choice])) {
 		g_Config.sLanguageIni = languages[choice];
 		LoadFonts();
@@ -4205,7 +4407,7 @@ void Launcher::Shaders() {
 							std::vector<Row> choices;
 							std::vector<std::string> names;
 							for (const auto &shader : GetAllPostShaderInfo()) {
-								if (!shader.visible || shader.isStereo ||
+								if (!shader.visible || shader.isStereo || shader.section == "Off" ||
 									std::find(g_Config.vPostShaderNames.begin(), g_Config.vPostShaderNames.end(), shader.section) !=
 										g_Config.vPostShaderNames.end()) {
 									continue;
@@ -4220,16 +4422,17 @@ void Launcher::Shaders() {
 							}
 						}});
 		rows.push_back({"Texture scaling shader", g_Config.sTextureShaderName, [&](int) {
-							std::vector<Row> choices{{"Off", ""}};
+							std::vector<std::string> choices{std::string(Tr("Off"))};
 							std::vector<std::string> names{"Off"};
 							for (const auto &shader : GetAllTextureShaderInfo()) {
 								if (shader.hidden || shader.section == "Off") {
 									continue;
 								}
 								names.push_back(shader.section);
-								choices.push_back({shader.name, ""});
+								choices.push_back(shader.name);
 							}
-							const int selected = Rows("Texture scaling shader", [&] { return choices; });
+							const int current = (int)(std::find(names.begin(), names.end(), g_Config.sTextureShaderName) - names.begin());
+							const int selected = Choose("Texture scaling shader", choices, current < (int)names.size() ? current : 0);
 							if (selected >= 0) {
 								g_Config.sTextureShaderName = names[selected];
 								g_Config.bTexHardwareScaling = names[selected] != "Off";
@@ -4276,18 +4479,15 @@ void Launcher::DisplayLayoutSettings() {
 			 [&](int) {
 				 ReloadAllOverlayInfo();
 				 const auto current = GetAllOverlayInfo();
-				 std::vector<Row> choices{
-					 {"Off", layout.sOverlay.empty() ? "Selected" : ""},
-					 {"Import overlay image...", ">"},
-				 };
+				 std::vector<std::string> choices{std::string(Tr("Off")), std::string(Tr("Import overlay image..."))};
 				 int initial = layout.sOverlay.empty() ? 0 : -1;
 				 for (size_t i = 0; i < current.size(); ++i) {
 					 if (current[i].id == layout.sOverlay) {
 						 initial = (int)i + 2;
 					 }
-					 choices.push_back({current[i].name, current[i].id == layout.sOverlay ? "Selected" : ""});
+					 choices.push_back(current[i].name);
 				 }
-				 const int selected = Rows("Overlay (bezel)", [&] { return choices; }, initial);
+				 const int selected = Choose("Overlay (bezel)", choices, initial);
 				 if (selected == 0) {
 					 layout.sOverlay.clear();
 				 } else if (selected == 1) {
@@ -4308,10 +4508,10 @@ void Launcher::DisplayLayoutSettings() {
 			{"Screen scaling filter", layout.iDisplayFilter == SCALE_NEAREST ? "Nearest" : "Linear",
 			 [&](int) { layout.iDisplayFilter = layout.iDisplayFilter == SCALE_NEAREST ? SCALE_LINEAR : SCALE_NEAREST; },
 			 [&] { layout.iDisplayFilter = SCALE_LINEAR; }},
-			{"Stretch", layout.bDisplayStretch ? "On" : "Off",
+			{"Stretch", Toggle{layout.bDisplayStretch},
 			 [&](int) { layout.bDisplayStretch = !layout.bDisplayStretch; },
 			 [&] { layout.bDisplayStretch = false; }},
-			{"Integer scale factor", layout.bDisplayIntegerScale ? "On" : "Off",
+			{"Integer scale factor", Toggle{layout.bDisplayIntegerScale},
 			 [&](int) { layout.bDisplayIntegerScale = !layout.bDisplayIntegerScale; },
 			 [&] { layout.bDisplayIntegerScale = false; }},
 			{"Display scale", StringFromFormat("%.0f%%", layout.fDisplayScale * 100.f),
@@ -4351,7 +4551,7 @@ void Launcher::DisplayLayoutSettings() {
 			 [&] { layout.iInternalScreenRotation = ROTATION_LOCKED_HORIZONTAL; }},
 		};
 		if (layout.iInternalScreenRotation != ROTATION_LOCKED_HORIZONTAL) {
-			rows.push_back({"Rotate controls", layout.bRotateControlsWithScreen ? "On" : "Off",
+			rows.push_back({"Rotate controls", Toggle{layout.bRotateControlsWithScreen},
 							[&](int) { layout.bRotateControlsWithScreen = !layout.bRotateControlsWithScreen; },
 							[&] { layout.bRotateControlsWithScreen = true; }});
 		}
@@ -4386,7 +4586,7 @@ void Launcher::FrameGeneration(Entry *entry) {
 			return g_Config.fSwitchFrameGenerationFlowScale == 1.0f ? 2 : g_Config.fSwitchFrameGenerationFlowScale == 0.5f ? 1 : 0;
 		};
 		std::vector<Row> rows{
-			{"LSFG 2x", g_Config.bSwitchFrameGeneration ? "On" : "Off",
+			{"LSFG 2x", Toggle{g_Config.bSwitchFrameGeneration},
 			 [&](int) {
 				 if (!g_Config.bSwitchFrameGeneration && !SwitchLSFG_DllInstalled()) {
 					 Message("LSFG is not ready",
@@ -4402,11 +4602,11 @@ void Launcher::FrameGeneration(Entry *entry) {
 			{"Flow resolution", flowNames[FlowIndex()],
 			 [&](int d) { g_Config.fSwitchFrameGenerationFlowScale = flowScales[(FlowIndex() + (d < 0 ? 2 : 1)) % 3]; },
 			 [&] { g_Config.fSwitchFrameGenerationFlowScale = SWITCH_LSFG_DEFAULT_FLOW_SCALE; }},
-			{"Performance mode", g_Config.bSwitchFrameGenerationPerformance ? "On" : "Off",
+			{"Performance mode", Toggle{g_Config.bSwitchFrameGenerationPerformance},
 			 [&](int) { g_Config.bSwitchFrameGenerationPerformance = !g_Config.bSwitchFrameGenerationPerformance; },
 			 [&] { g_Config.bSwitchFrameGenerationPerformance = true; }},
 #if defined(__SWITCH2__)
-			{"120 Hz Docked Mode", g_Config.bSwitchFrameGeneration120Hz ? "On" : "Off",
+			{"120 Hz Docked Mode", Toggle{g_Config.bSwitchFrameGeneration120Hz},
 			 [&](int) { g_Config.bSwitchFrameGeneration120Hz = !g_Config.bSwitchFrameGeneration120Hz; },
 			 [&] { g_Config.bSwitchFrameGeneration120Hz = false; }, true,
 			 std::string(Tr("Docked, with the Drako3D renderer: frame generation switches the TV to 1440p or 1080p at 120 Hz "
@@ -4426,7 +4626,6 @@ void Launcher::FrameGeneration(Entry *entry) {
 			 }},
 		};
 		const bool installed = SwitchLSFG_DllInstalled();
-		rows[0].valueColor = SdlColor(SwitchUI::StatusColor(g_Config.bSwitchFrameGeneration));
 		rows.back().valueColor = SdlColor(SwitchUI::StatusColor(installed));
 		return rows;
 	});
@@ -4444,24 +4643,52 @@ void Launcher::FrameGeneration(Entry *entry) {
 }
 
 void Launcher::Appearance() {
+	auto gridSize = [&](const char *label, int *value, int minimum, int maximum, int direction) {
+		if (direction) {
+			*value = std::clamp(*value + direction, minimum, maximum);
+			return;
+		}
+		std::vector<std::string> choices;
+		for (int i = minimum; i <= maximum; ++i) {
+			choices.push_back(StringFromInt(i));
+		}
+		const int selected = Choose(label, choices, *value - minimum);
+		if (selected >= 0) {
+			*value = minimum + selected;
+		}
+	};
 	Rows("Launcher",
 		 [&] {
 			 std::vector<Row> rows{
-				 {"Language", g_Config.sLanguageIni, [&](int) { ChangeLanguage(); }},
-				 {"Theme", classic_ ? "Classic" : "PPSSPP", [&](int) { classic_ = !classic_; }},
-				 {"Animations", animations_ ? "On" : "Off", [&](int) { animations_ = !animations_; }},
-				 {"Game preview music", playGamePreview_ ? "On" : "Off", [&](int) { playGamePreview_ = !playGamePreview_; }},
-				 {"Show region flags", showRegions_ ? "On" : "Off", [&](int) { showRegions_ = !showRegions_; }},
-				 {"Show game titles", titles_ ? "On" : "Off", [&](int) { titles_ = !titles_; }},
-				 {"Custom settings badges", badges_ ? "On" : "Off", [&](int) { badges_ = !badges_; }},
-				 {"Check updates at boot", updateAtBoot_ ? "On" : "Off", [&](int) { updateAtBoot_ = !updateAtBoot_; }},
-				 {"Grid columns", StringFromInt(columns_), [&](int d) { columns_ = std::clamp(columns_ + (d ? d : 1), 3, 8); }},
-				 {"Grid rows", StringFromInt(rows_), [&](int d) { rows_ = std::clamp(rows_ + (d ? d : 1), 1, 3); }},
+				 {"Language", LanguageName(g_Config.sLanguageIni), [&](int) { ChangeLanguage(); }},
+				 {"Theme", THEME_NAMES[(int)theme_],
+				  [&](int d) {
+					  constexpr int count = (int)std::size(THEME_NAMES);
+					  int next = ((int)theme_ + d + count) % count;
+					  if (!d) {
+						  std::vector<std::string> choices;
+						  for (const char *name : THEME_NAMES) {
+							  choices.emplace_back(Tr(name));
+						  }
+						  next = Choose("Theme", choices, (int)theme_);
+					  }
+					  if (next >= 0) {
+						  theme_ = (Theme)next;
+					  }
+				  }},
+				 {"Grid columns", StringFromInt(columns_), [&](int d) { gridSize("Grid columns", &columns_, 2, 6, d); }},
+				 {"Grid rows", StringFromInt(rows_), [&](int d) { gridSize("Grid rows", &rows_, 1, 4, d); }},
+				 {"Show game titles", Toggle{titles_}, [&](int) { titles_ = !titles_; }},
+				 {"Show region flags", Toggle{showRegions_}, [&](int) { showRegions_ = !showRegions_; }},
+				 {"Custom settings badges", Toggle{badges_}, [&](int) { badges_ = !badges_; }},
+				 {"Animations", Toggle{animations_}, [&](int) { animations_ = !animations_; }},
+				 {"Game preview music", Toggle{playGamePreview_}, [&](int) { playGamePreview_ = !playGamePreview_; }},
+				 {"Check updates at boot", Toggle{updateAtBoot_}, [&](int) { updateAtBoot_ = !updateAtBoot_; }},
 				 {"SteamGridDB API key", g_Config.sSteamGridDBAPIKey.empty() ? "Not set" : "Configured",
 				  [&](int) { Prompt("SteamGridDB API key", &g_Config.sSteamGridDBAPIKey, true); }},
 			 };
 #if defined(__SWITCH2__)
-			 rows.push_back({"Joy-Con mouse", joyConMouseEnabled_ ? "On" : "Off",
+			 rows.push_back({"Joy-Con mouse", Toggle{joyConMouseEnabled_},
 							 [&](int) {
 								 joyConMouseEnabled_ = !joyConMouseEnabled_;
 								 if (joyConMouseEnabled_) {
@@ -4484,10 +4711,6 @@ void Launcher::LibrarySettings() {
 	Rows("Library & storage", [&] {
 		return std::vector<Row>{
 			{"Game folders", StringFromFormat("%zu", SwitchLibrary::GetSources().size()), [&](int) { GameFolders(); }},
-			{"File manager", "SD / USB / SMB", [&](int) { FileManager(Path()); }},
-			{"Download missing covers", "SteamGridDB", [&](int) { BatchCovers(); }},
-			{"Savedata manager", ">", [&](int) { Savedata(); }},
-			{"Installed PSP games", ">", [&](int) { FileManager(GetSysDirectory(DIRECTORY_GAME)); }},
 			{"Install ZIP / PKG / PBP", ">",
 			 [&](int) {
 				 const std::string selected = Browse(Path(), false);
@@ -4495,6 +4718,10 @@ void Launcher::LibrarySettings() {
 					 LaunchFile(Path(selected));
 				 }
 			 }},
+			{"File manager", "SD / USB / SMB", [&](int) { FileManager(Path()); }},
+			{"Savedata manager", ">", [&](int) { Savedata(); }},
+			{"Download missing covers", "SteamGridDB", [&](int) { BatchCovers(); }},
+			{"Installed PSP games", ">", [&](int) { FileManager(GetSysDirectory(DIRECTORY_GAME)); }},
 			{"Remote disc streaming", ">", [&](int) { RemoteDiscs(); }},
 			{"Homebrew store", ">", [&](int) { Store(); }},
 		};
@@ -4549,37 +4776,57 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 			return;
 		}
 	}
-	const std::string_view configSection = section == "Textures" || section == "Performance" || section == "Speed" ? "Graphics" : section;
-	std::vector<ConfigSettingRef> settings;
+	// Pages other than the first of a category are named after it.
+	std::string_view configSection = section;
+	for (const std::string_view category : {"General", "CPU", "Graphics", "Sound", "SystemParam", "Network"}) {
+		if (startsWith(section, category)) {
+			configSection = category;
+		}
+	}
+	if (section == "Textures" || section == "Performance" || section == "Speed") {
+		configSection = "Graphics";
+	}
+	struct Item {
+		std::string_view page;
+		ConfigSettingRef setting{};
+	};
+	std::vector<Item> items;
 	const auto all = Config::GetSettings();
 	if (section == "TouchControls.Landscape") {
 		for (const auto &ref : all) {
 			if (ref.section == section && HasSettingUI(ref.setting)) {
-				settings.push_back(ref);
-			}
-		}
-	} else {
-		for (const auto key : LauncherSettingKeys(section)) {
-			const ConfigSettingRef *found = nullptr;
-			for (const auto &ref : all) {
-				if (ref.setting->IniKey() == key && ref.section == configSection) {
-					found = &ref;
-					break;
-				}
-			}
-			if (!found) {
-				for (const auto &ref : all) {
-					if (ref.setting->IniKey() == key && ref.section == "General") {
-						found = &ref;
-						break;
-					}
-				}
-			}
-			if (found) {
-				settings.push_back(*found);
+				items.push_back({{}, ref});
 			}
 		}
 	}
+	for (const auto key : LauncherSettingKeys(section)) {
+		if (key[0] == '>') {
+			items.push_back({key.substr(1)});
+			continue;
+		}
+		const ConfigSettingRef *found = nullptr;
+		for (const auto &ref : all) {
+			if (ref.setting->IniKey() == key && (ref.section == configSection || (!found && ref.section == "General"))) {
+				found = &ref;
+			}
+		}
+		if (found) {
+			items.push_back({{}, *found});
+		}
+	}
+	auto openPage = [this, entry](std::string_view page) {
+		if (page == "DisplayLayout") {
+			DisplayLayoutSettings();
+		} else if (page == "Shaders") {
+			Shaders();
+		} else if (page == "Firmware") {
+			FirmwareSettings();
+		} else if (page == "DeveloperTools") {
+			DeveloperTools();
+		} else {
+			ConfigSettings(page, entry);
+		}
+	};
 	auto confirmPSPModel = [this](int previous) {
 		if (g_Config.iPSPModel == previous) {
 			return;
@@ -4596,9 +4843,19 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 			g_Config.iPSPModel = previous;
 		}
 	};
-	Rows(SectionLabel(section), [&] {
+	const bool advanced = endsWith(section, "Advanced");
+	Rows(advanced ? SectionLabel(configSection) + " - " + std::string(Tr("Advanced")) : SectionLabel(section), [&] {
 		std::vector<Row> rows;
-		for (const ConfigSettingRef &ref : settings) {
+		for (const Item &item : items) {
+			if (!item.page.empty()) {
+				// The firmware and the developer tools are shared by all games.
+				if (!entry || (item.page != "Firmware" && item.page != "DeveloperTools")) {
+					rows.push_back({endsWith(item.page, "Advanced") ? std::string(Tr("Advanced")) : SectionLabel(item.page), ">",
+									[openPage, page = item.page](int) { openPage(page); }});
+				}
+				continue;
+			}
+			const ConfigSettingRef &ref = item.setting;
 			const ConfigSetting *setting = ref.setting;
 			const auto &info = setting->Info();
 			const auto key = setting->IniKey();
@@ -4668,7 +4925,8 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 				}
 				row.change = [this](int) { AdhocServerSettings(); };
 			} else if (setting->type_ == ConfigSetting::Type::TYPE_BOOL) {
-				row.value = Tr(*(bool *)ptr ? "On" : "Off");
+				row.toggle = Toggle{*(bool *)ptr};
+				row.value = Tr(row.toggle->on ? "On" : "Off");
 				row.change = [this, ptr, info](int) {
 					*(bool *)ptr = !*(bool *)ptr;
 					if (info.onChanged) {
@@ -4705,7 +4963,7 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 						}
 						value = (int)std::round(next);
 					} else if (d == 0 && info.HasChoices()) {
-						std::vector<Row> choices;
+						std::vector<std::string> choices;
 						std::vector<int> values;
 						int current = 0;
 						for (int i = 0; i < info.choiceCount; ++i) {
@@ -4717,8 +4975,7 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 								current = (int)choices.size();
 							}
 							values.push_back(candidate);
-							choices.push_back({std::string(PlainTranslation(g_i18nrepo.T(info.cat, info.choices[i]))),
-											   candidate == value ? "Selected" : ""});
+							choices.emplace_back(PlainTranslation(g_i18nrepo.T(info.cat, info.choices[i])));
 						}
 						if (ptr == &g_Config.iGPUBackend) {
 							auto first = std::find(values.begin(), values.end(), (int)GPUBackend::DEKO3D);
@@ -4729,7 +4986,7 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 								current = (int)(std::find(values.begin(), values.end(), value) - values.begin());
 							}
 						}
-						const int selected = Rows(label, [&] { return choices; }, current);
+						const int selected = Choose(label, choices, current);
 						if (selected < 0) {
 							return;
 						}
@@ -4844,19 +5101,6 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 			}
 			rows.push_back(std::move(row));
 		}
-		if (section == "Graphics") {
-			rows.push_back({"Display layout & overlays", ">", [&](int) { DisplayLayoutSettings(); }});
-			rows.push_back({"Post-processing and texture shaders", ">", [&](int) { Shaders(); }});
-			rows.push_back({"Texture scaling", ">", [&](int) { ConfigSettings("Textures", entry); }});
-			rows.push_back({"Speed hacks", ">", [&](int) { ConfigSettings("Performance", entry); }});
-		}
-		if (section == "SystemParam" && !entry) {
-			rows.push_back({"PSP firmware", ">", [&](int) { FirmwareSettings(); }});
-			rows.push_back({"Developer tools", ">", [&](int) { DeveloperTools(); }});
-		}
-		if (section == "CPU") {
-			rows.push_back({"Alternative speed", ">", [&](int) { ConfigSettings("Speed", entry); }});
-		}
 		return rows;
 	});
 	SaveGameSettings("SwitchLauncher::ConfigSettings");
@@ -4885,9 +5129,9 @@ void Launcher::AchievementSettings(Entry *entry) {
 	Rows("RetroAchievements", [&] {
 		std::vector<Row> rows;
 		auto boolean = [&](const char *label, bool *value) {
-			rows.push_back({label, *value ? "On" : "Off", [value](int) { *value = !*value; }});
+			rows.push_back({label, Toggle{*value}, [value](int) { *value = !*value; }});
 		};
-		rows.push_back({"Achievements enabled", g_Config.bAchievementsEnable ? "On" : "Off", [&](int) {
+		rows.push_back({"Achievements enabled", Toggle{g_Config.bAchievementsEnable}, [&](int) {
 							g_Config.bAchievementsEnable = !g_Config.bAchievementsEnable;
 							Achievements::UpdateSettings();
 						}});
@@ -4956,6 +5200,7 @@ void Launcher::AchievementSettings(Entry *entry) {
 					 }
 				 }});
 		}
+		rows.push_back({"Achievements and leaderboards", ">", [&](int) { AchievementBrowser(entry); }});
 		boolean("Hardcore Mode (no savestates)", &g_Config.bAchievementsHardcoreMode);
 		boolean("Sound effects", &g_Config.bAchievementsSoundEffects);
 		rows.push_back({"Achievement sound volume", StringFromInt(g_Config.iAchievementVolume) + "%", [&](int d) {
@@ -4990,12 +5235,11 @@ void Launcher::AchievementSettings(Entry *entry) {
 																 if (d) {
 																	 *value = (*value + 1 + d + 9) % 9 - 1;
 																 } else {
-																	 std::vector<Row> choices;
+																	 std::vector<std::string> choices;
 																	 for (const char *position : positions) {
-																		 choices.push_back({position, ""});
+																		 choices.emplace_back(Tr(position));
 																	 }
-																	 const int selected =
-																		 Rows(label, [&] { return choices; }, std::clamp(*value + 1, 0, 8));
+																	 const int selected = Choose(label, choices, std::clamp(*value + 1, 0, 8));
 																	 if (selected >= 0) {
 																		 *value = selected - 1;
 																	 }
@@ -5007,7 +5251,6 @@ void Launcher::AchievementSettings(Entry *entry) {
 						}});
 		rows.push_back(
 			{"Website / register", ">", [&](int) { System_LaunchUrl(LaunchUrlType::BROWSER_URL, "https://retroachievements.org/"); }});
-		rows.push_back({"Achievements and leaderboards", ">", [&](int) { AchievementBrowser(entry); }});
 		return rows;
 	});
 	SaveGameSettings("SwitchLauncher::Achievements");
@@ -5073,7 +5316,7 @@ void Launcher::FirmwareSettings() {
 				 }
 				 scan();
 			 }},
-			{"Install or upgrade firmware from game discs", g_Config.bAutoUpgradeFirmware ? "On" : "Off",
+			{"Install or upgrade firmware from game discs", Toggle{g_Config.bAutoUpgradeFirmware},
 			 [&](int) { g_Config.bAutoUpgradeFirmware = !g_Config.bAutoUpgradeFirmware; }},
 			{"Back up firmware", ">",
 			 [&](int) {
@@ -5115,21 +5358,21 @@ void Launcher::FirmwareSettings() {
 void Launcher::DeveloperTools() {
 	Rows("Developer tools", [&] {
 		std::vector<Row> rows{
-			{"PSP firmware dialogs & keyboard", g_Config.bLLEUtilityDialogs ? "On" : "Off",
+			{"PSP firmware dialogs & keyboard", Toggle{g_Config.bLLEUtilityDialogs},
 			 [&](int) { g_Config.bLLEUtilityDialogs = !g_Config.bLLEUtilityDialogs; },
 			 [&] { g_Config.bLLEUtilityDialogs = false; }, true,
 			 std::string(Tr("Experimental. Uses the installed PSP firmware's utility.prx for system dialogs and the on-screen keyboard."))},
-			{"Hardware transform", g_Config.bHardwareTransform ? "On" : "Off",
+			{"Hardware transform", Toggle{g_Config.bHardwareTransform},
 			 [&](int) { g_Config.bHardwareTransform = !g_Config.bHardwareTransform; },
 			 [&] { g_Config.bHardwareTransform = true; }, true,
 			 std::string(Tr("Turn off only to troubleshoot broken geometry in specific games. Very slow when off."))},
 #if !defined(__SWITCH2__)
-			{"Emulate Media Engine (homebrew)", g_Config.bEmulateMediaEngine ? "On" : "Off",
+			{"Emulate Media Engine (homebrew)", Toggle{g_Config.bEmulateMediaEngine},
 			 [&](int) { g_Config.bEmulateMediaEngine = !g_Config.bEmulateMediaEngine; },
 			 [&] { g_Config.bEmulateMediaEngine = false; }, true,
 			 std::string(Tr("Runs the PSP's secondary Media Engine CPU for homebrew that uses it."))},
 #endif
-			{"Use old Atrac3+ decoder", g_Config.bUseOldAtrac ? "On" : "Off",
+			{"Use old Atrac3+ decoder", Toggle{g_Config.bUseOldAtrac},
 			 [&](int) { g_Config.bUseOldAtrac = !g_Config.bUseOldAtrac; },
 			 [&] { g_Config.bUseOldAtrac = false; }, true,
 			 std::string(Tr("Fallback audio decoder for diagnosing broken voice or music playback."))},
@@ -5179,13 +5422,13 @@ void Launcher::DeveloperTools() {
 				 g_Config.iForceEnableHLE = 0;
 			 },
 			 true, std::string(Tr("Choose whether individual PSP system modules run as HLE or real firmware code."))},
-			{"Enable logging", g_Config.bEnableLogging ? "On" : "Off",
+			{"Enable logging", Toggle{g_Config.bEnableLogging},
 			 [&](int) { g_Config.bEnableLogging = !g_Config.bEnableLogging; },
 			 [&] { g_Config.bEnableLogging = false; }},
-			{"Log to file", g_Config.bEnableFileLogging ? "On" : "Off",
+			{"Log to file", Toggle{g_Config.bEnableFileLogging},
 			 [&](int) { g_Config.bEnableFileLogging = !g_Config.bEnableFileLogging; },
 			 [&] { g_Config.bEnableFileLogging = false; }},
-			{"Show developer tools in-game", g_Config.bShowDeveloperMenu ? "On" : "Off",
+			{"Show developer tools in-game", Toggle{g_Config.bShowDeveloperMenu},
 			 [&](int) { g_Config.bShowDeveloperMenu = !g_Config.bShowDeveloperMenu; },
 			 [&] { g_Config.bShowDeveloperMenu = false; }, true,
 			 std::string(Tr("Shows the Tools tab inside the in-game settings menu."))},
@@ -5421,9 +5664,9 @@ void Launcher::TexturePacks(Entry &entry) {
 	const Path directory = GetSysDirectory(DIRECTORY_TEXTURES) / entry.id;
 	Rows("Texture packs", [&] {
 		return std::vector<Row>{
-			{"Replace textures", g_Config.bReplaceTextures ? "On" : "Off",
+			{"Replace textures", Toggle{g_Config.bReplaceTextures},
 			 [&](int) { g_Config.bReplaceTextures = !g_Config.bReplaceTextures; }},
-			{"Save new textures", g_Config.bSaveNewTextures ? "On" : "Off",
+			{"Save new textures", Toggle{g_Config.bSaveNewTextures},
 			 [&](int) { g_Config.bSaveNewTextures = !g_Config.bSaveNewTextures; }},
 			{"Browse texture pack", File::Exists(directory / "textures.ini") ? "Installed" : "No textures.ini",
 			 [&](int) {
@@ -5467,7 +5710,7 @@ void Launcher::Compression(Entry &entry) {
 	}
 	bool keepOriginal = true;
 	Rows("Compress / extract game", [&] {
-		std::vector<Row> rows{{"Keep original", keepOriginal ? "Yes" : "No", [&](int) { keepOriginal = !keepOriginal; }}};
+		std::vector<Row> rows{{"Keep original", Toggle{keepOriginal}, [&](int) { keepOriginal = !keepOriginal; }}};
 		for (const auto &option : options) {
 			rows.push_back({option.title,
 							">",
@@ -5524,17 +5767,17 @@ void Launcher::Settings() {
 				 {"Launcher", ">", [&](int) { Appearance(); }},
 				 {"Library & storage", ">", [&](int) { LibrarySettings(); }},
 				 {"RetroAchievements", ">", [&](int) { AchievementSettings(); }},
-				 {"Frame Generation", ">", [&](int) { FrameGeneration(); }},
 				 {"General", ">", [&](int) { ConfigSettings("General"); }},
-				 {"CPU / Emulation", ">", [&](int) { ConfigSettings("CPU"); }},
 				 {"Graphics", ">", [&](int) { ConfigSettings("Graphics"); }},
+				 {"Frame Generation", ">", [&](int) { FrameGeneration(); }},
+				 {"Controller / Input", ">", [&](int) { Controls(); }},
 				 {"Audio", ">", [&](int) { ConfigSettings("Sound"); }},
 				 {"PSP system", ">", [&](int) { ConfigSettings("SystemParam"); }},
-				 {"Controller / Input", ">", [&](int) { Controls(); }},
+				 {"CPU / Emulation", ">", [&](int) { ConfigSettings("CPU"); }},
 				 {"Networking", ">", [&](int) { ConfigSettings("Network"); }},
 			 };
 		 },
-		 -1, {nullptr, 4, "General", "Emulator", "PPSSPP", "Global settings"});
+		 -1, {nullptr, 3, "General", "Emulator", "PPSSPP", "Global settings"});
 	// Commit one settings session when returning to the library, not each submenu.
 	Save();
 }
@@ -5860,7 +6103,7 @@ void Launcher::GameMenu(Entry &entry) {
 									}
 								}});
 			}
-			rows.push_back({"Favorite", favorites_.count(entry.key) ? "Yes" : "No",
+			rows.push_back({"Favorite", Toggle{favorites_.count(entry.key) != 0},
 							[&](int) {
 								if (!favorites_.erase(entry.key)) {
 									favorites_.insert(entry.key);
@@ -6144,7 +6387,7 @@ void Launcher::EditShare(SwitchStorage::SmbShare share) {
 			{"Username", share.user, [&](int) { Prompt("Username", &share.user); }},
 			{"Password", share.password.empty() ? "Not set" : "Configured", [&](int) { Prompt("Password", &share.password, true); }},
 			{"Domain", share.domain, [&](int) { Prompt("Domain", &share.domain); }},
-			{"Connect at startup", share.autoMount ? "On" : "Off", [&](int) { share.autoMount = !share.autoMount; }},
+			{"Connect at startup", Toggle{share.autoMount}, [&](int) { share.autoMount = !share.autoMount; }},
 			{"Save share", ">",
 			 [&](int) {
 				 std::string error;
@@ -6384,110 +6627,122 @@ void Launcher::CaptureBinding(int key, bool replace, int index) {
 void Launcher::AnalogCalibration() {
 	static const char *const shapeNames[] = {"Circle", "Square", "Cross"};
 	static const char *const curveNames[] = {"Linear", "Aggressive", "Relaxed", "Wide"};
+	auto advanced = [&] {
+		Rows(std::string(Tr("Analog stick calibration")) + " - " + std::string(Tr("Advanced")), [&] {
+			const int shape = std::clamp(g_Config.iAnalogDeadzoneShape, 0, 2);
+			const int curve = std::clamp(g_Config.iAnalogResponseCurve, 0, 3);
+			std::vector<Row> rows{
+				{"Deadzone shape", shapeNames[shape],
+				 [&, shape](int d) {
+					 if (d == 0) {
+						 std::vector<std::string> choices;
+						 for (const char *name : shapeNames) {
+							 choices.emplace_back(Tr(name));
+						 }
+						 const int picked = Choose("Deadzone shape", choices, shape);
+						 if (picked >= 0) {
+							 g_Config.iAnalogDeadzoneShape = picked;
+						 }
+					 } else {
+						 g_Config.iAnalogDeadzoneShape = (shape + (d < 0 ? 2 : 1)) % 3;
+					 }
+				 },
+				 [] { Config::RestoreSettingToDefault(&g_Config.iAnalogDeadzoneShape); }},
+			};
+			if (shape == 2) {
+				rows.push_back({"Axial anti-deadzone", StringFromFormat("%.0f%%", g_Config.fAnalogAxialDeadzone * 100.f),
+								[&](int d) {
+									if (d == 0) {
+										Number("Axial anti-deadzone", &g_Config.fAnalogAxialDeadzone, 0.0f, 0.50f, 0.01f,
+											   Config::GetDefaultValueFloat(&g_Config.fAnalogAxialDeadzone),
+											   [](float v) { return StringFromFormat("%.0f%%", v * 100.f); });
+									} else {
+										g_Config.fAnalogAxialDeadzone = std::clamp(g_Config.fAnalogAxialDeadzone + d * 0.01f, 0.0f, 0.50f);
+									}
+								},
+								[] { Config::RestoreSettingToDefault(&g_Config.fAnalogAxialDeadzone); }});
+			}
+			rows.push_back({"Low-end radius", StringFromFormat("%.0f%%", g_Config.fAnalogInverseDeadzone * 100.f),
+							[&](int d) {
+								if (d == 0) {
+									Number("Low-end radius", &g_Config.fAnalogInverseDeadzone, 0.0f, 0.50f, 0.01f,
+										   Config::GetDefaultValueFloat(&g_Config.fAnalogInverseDeadzone),
+										   [](float v) { return StringFromFormat("%.0f%%", v * 100.f); });
+								} else {
+									g_Config.fAnalogInverseDeadzone = std::clamp(g_Config.fAnalogInverseDeadzone + d * 0.01f, 0.0f, 0.50f);
+								}
+							},
+							[] { Config::RestoreSettingToDefault(&g_Config.fAnalogInverseDeadzone); }});
+			rows.push_back({"Response curve", curveNames[curve],
+							[&, curve](int d) {
+								if (d == 0) {
+									std::vector<std::string> choices;
+									for (const char *name : curveNames) {
+										choices.emplace_back(Tr(name));
+									}
+									const int picked = Choose("Response curve", choices, curve);
+									if (picked >= 0) {
+										g_Config.iAnalogResponseCurve = picked;
+									}
+								} else {
+									g_Config.iAnalogResponseCurve = (curve + (d < 0 ? 3 : 1)) % 4;
+								}
+							},
+							[] { Config::RestoreSettingToDefault(&g_Config.iAnalogResponseCurve); }});
+			if (shape != 0) {
+				rows.push_back({"Circular stick input", Toggle{g_Config.bAnalogIsCircular},
+								[&](int) { g_Config.bAnalogIsCircular = !g_Config.bAnalogIsCircular; },
+								[] { Config::RestoreSettingToDefault(&g_Config.bAnalogIsCircular); }});
+			}
+			rows.push_back({"Auto-rotation speed",
+							g_Config.fAnalogAutoRotSpeed <= 0.0f ? std::string(Tr("Off")) : StringFromFormat("%.0f", g_Config.fAnalogAutoRotSpeed),
+							[&](int d) {
+								if (d == 0) {
+									Number("Auto-rotation speed", &g_Config.fAnalogAutoRotSpeed, 0.0f, 30.0f, 1.0f,
+										   Config::GetDefaultValueFloat(&g_Config.fAnalogAutoRotSpeed),
+										   [](float v) { return v <= 0.0f ? std::string(Tr("Off")) : StringFromFormat("%.0f", v); });
+								} else {
+									g_Config.fAnalogAutoRotSpeed = std::clamp(g_Config.fAnalogAutoRotSpeed + d * 1.0f, 0.0f, 30.0f);
+								}
+							},
+							[] { Config::RestoreSettingToDefault(&g_Config.fAnalogAutoRotSpeed); }});
+			return rows;
+		});
+	};
 	Rows("Analog stick calibration", [&] {
-		const int shape = std::clamp(g_Config.iAnalogDeadzoneShape, 0, 2);
-		const int curve = std::clamp(g_Config.iAnalogResponseCurve, 0, 3);
 		std::vector<Row> rows{
 			{"Deadzone radius", StringFromFormat("%.0f%%", g_Config.fAnalogDeadzone * 100.f),
 			 [&](int d) {
 				 if (d == 0) {
-					 Number("Deadzone radius", &g_Config.fAnalogDeadzone, 0.0f, 0.95f, 0.01f, 0.15f,
+					 Number("Deadzone radius", &g_Config.fAnalogDeadzone, 0.0f, 0.95f, 0.01f,
+						    Config::GetDefaultValueFloat(&g_Config.fAnalogDeadzone),
 							[](float v) { return StringFromFormat("%.0f%%", v * 100.f); });
 				 } else {
 					 g_Config.fAnalogDeadzone = std::clamp(g_Config.fAnalogDeadzone + d * 0.01f, 0.0f, 0.95f);
 				 }
 			 },
-			 [&] { g_Config.fAnalogDeadzone = 0.15f; }},
-			{"Deadzone shape", shapeNames[shape],
-			 [&](int d) {
-				 if (d == 0) {
-					 std::vector<std::string> choices;
-					 for (const char *name : shapeNames) {
-						 choices.emplace_back(Tr(name));
-					 }
-					 const int picked = Choose("Deadzone shape", choices, shape);
-					 if (picked >= 0) {
-						 g_Config.iAnalogDeadzoneShape = picked;
-					 }
-				 } else {
-					 g_Config.iAnalogDeadzoneShape = (shape + (d < 0 ? 2 : 1)) % 3;
-				 }
-			 },
-			 [&] { g_Config.iAnalogDeadzoneShape = 1; }},
+			 [] { Config::RestoreSettingToDefault(&g_Config.fAnalogDeadzone); }},
 		};
-		if (shape == 2) {
-			rows.push_back({"Axial anti-deadzone", StringFromFormat("%.0f%%", g_Config.fAnalogAxialDeadzone * 100.f),
-							[&](int d) {
-								if (d == 0) {
-									Number("Axial anti-deadzone", &g_Config.fAnalogAxialDeadzone, 0.0f, 0.50f, 0.01f, 0.10f,
-										   [](float v) { return StringFromFormat("%.0f%%", v * 100.f); });
-								} else {
-									g_Config.fAnalogAxialDeadzone = std::clamp(g_Config.fAnalogAxialDeadzone + d * 0.01f, 0.0f, 0.50f);
-								}
-							},
-							[&] { g_Config.fAnalogAxialDeadzone = 0.10f; }});
-		}
-		rows.push_back({"Low-end radius", StringFromFormat("%.0f%%", g_Config.fAnalogInverseDeadzone * 100.f),
-						[&](int d) {
-							if (d == 0) {
-								Number("Low-end radius", &g_Config.fAnalogInverseDeadzone, 0.0f, 0.50f, 0.01f, 0.0f,
-									   [](float v) { return StringFromFormat("%.0f%%", v * 100.f); });
-							} else {
-								g_Config.fAnalogInverseDeadzone = std::clamp(g_Config.fAnalogInverseDeadzone + d * 0.01f, 0.0f, 0.50f);
-							}
-						},
-						[&] { g_Config.fAnalogInverseDeadzone = 0.0f; }});
 		rows.push_back({"Sensitivity", StringFromFormat("%.2fx", g_Config.fAnalogSensitivity),
 						[&](int d) {
 							if (d == 0) {
-								Number("Sensitivity", &g_Config.fAnalogSensitivity, 0.10f, 3.00f, 0.05f, 1.10f,
+								Number("Sensitivity", &g_Config.fAnalogSensitivity, 0.10f, 3.00f, 0.05f,
+									   Config::GetDefaultValueFloat(&g_Config.fAnalogSensitivity),
 									   [](float v) { return StringFromFormat("%.2fx", v); });
 							} else {
 								g_Config.fAnalogSensitivity = std::clamp(g_Config.fAnalogSensitivity + d * 0.05f, 0.10f, 3.00f);
 							}
 						},
-						[&] { g_Config.fAnalogSensitivity = 1.10f; }});
-		rows.push_back({"Response curve", curveNames[curve],
-						[&](int d) {
-							if (d == 0) {
-								std::vector<std::string> choices;
-								for (const char *name : curveNames) {
-									choices.emplace_back(Tr(name));
-								}
-								const int picked = Choose("Response curve", choices, curve);
-								if (picked >= 0) {
-									g_Config.iAnalogResponseCurve = picked;
-								}
-							} else {
-								g_Config.iAnalogResponseCurve = (curve + (d < 0 ? 3 : 1)) % 4;
-							}
-						},
-						[&] { g_Config.iAnalogResponseCurve = 0; }});
-		if (shape != 0) {
-			rows.push_back({"Circular stick input", g_Config.bAnalogIsCircular ? "On" : "Off",
-							[&](int) { g_Config.bAnalogIsCircular = !g_Config.bAnalogIsCircular; },
-							[&] { g_Config.bAnalogIsCircular = false; }});
-		}
-		rows.push_back({"Auto-rotation speed",
-						g_Config.fAnalogAutoRotSpeed <= 0.0f ? std::string(Tr("Off")) : StringFromFormat("%.0f", g_Config.fAnalogAutoRotSpeed),
-						[&](int d) {
-							if (d == 0) {
-								Number("Auto-rotation speed", &g_Config.fAnalogAutoRotSpeed, 0.0f, 30.0f, 1.0f, 0.0f,
-									   [](float v) { return v <= 0.0f ? std::string(Tr("Off")) : StringFromFormat("%.0f", v); });
-							} else {
-								g_Config.fAnalogAutoRotSpeed = std::clamp(g_Config.fAnalogAutoRotSpeed + d * 1.0f, 0.0f, 30.0f);
-							}
-						},
-						[&] { g_Config.fAnalogAutoRotSpeed = 0.0f; }});
+						[] { Config::RestoreSettingToDefault(&g_Config.fAnalogSensitivity); }});
+		rows.push_back({"Advanced", ">", [&](int) { advanced(); }});
 		rows.push_back({"Reset to defaults", ">", [&](int) {
-							g_Config.fAnalogDeadzone = 0.15f;
-							g_Config.iAnalogDeadzoneShape = 1;
-							g_Config.fAnalogAxialDeadzone = 0.10f;
-							g_Config.fAnalogInverseDeadzone = 0.0f;
-							g_Config.fAnalogSensitivity = 1.10f;
-							g_Config.iAnalogResponseCurve = 0;
-							g_Config.bAnalogIsCircular = false;
-							g_Config.fAnalogAutoRotSpeed = 0.0f;
+							for (float *value : {&g_Config.fAnalogDeadzone, &g_Config.fAnalogAxialDeadzone, &g_Config.fAnalogInverseDeadzone,
+												 &g_Config.fAnalogSensitivity, &g_Config.fAnalogAutoRotSpeed}) {
+								Config::RestoreSettingToDefault(value);
+							}
+							Config::RestoreSettingToDefault(&g_Config.iAnalogDeadzoneShape);
+							Config::RestoreSettingToDefault(&g_Config.iAnalogResponseCurve);
+							Config::RestoreSettingToDefault(&g_Config.bAnalogIsCircular);
 						}});
 		return rows;
 	});
@@ -6499,11 +6754,11 @@ void Launcher::TiltSettings() {
 		const int currentType = std::clamp(g_Config.iTiltInputType, 0, typeCount - 1);
 		auto co = GetI18NCategory(I18NCat::CONTROLS);
 		std::vector<Row> rows{
-			{"Enable tilt / gyro controls", g_Config.bTiltInputEnabled ? "On" : "Off",
+			{"Enable tilt / gyro controls", Toggle{g_Config.bTiltInputEnabled},
 			 [&](int) { g_Config.bTiltInputEnabled = !g_Config.bTiltInputEnabled; },
-			 [&] { g_Config.bTiltInputEnabled = false; }},
+			 [] { Config::RestoreSettingToDefault(&g_Config.bTiltInputEnabled); }},
 			{"Tilt input type", std::string(co->T(g_tiltTypes[currentType])),
-			 [&](int d) {
+			 [&, currentType, typeCount, co](int d) {
 				 if (d == 0) {
 					 std::vector<std::string> choices;
 					 for (int i = 0; i < typeCount; ++i) {
@@ -6517,42 +6772,45 @@ void Launcher::TiltSettings() {
 					 g_Config.iTiltInputType = (currentType + (d < 0 ? typeCount - 1 : 1)) % typeCount;
 				 }
 			 },
-			 [&] { g_Config.iTiltInputType = 0; }},
-			{"Use gyroscope", g_Config.bTiltUseGyro ? "On" : "Off",
+			 [] { Config::RestoreSettingToDefault(&g_Config.iTiltInputType); }},
+			{"Use gyroscope", Toggle{g_Config.bTiltUseGyro},
 			 [&](int) { g_Config.bTiltUseGyro = !g_Config.bTiltUseGyro; },
-			 [&] { g_Config.bTiltUseGyro = false; }},
+			 [] { Config::RestoreSettingToDefault(&g_Config.bTiltUseGyro); }},
 		};
 		if (TiltTypeIsAnalog(g_Config.iTiltInputType)) {
 			rows.push_back({"Deadzone radius", StringFromFormat("%.0f%%", g_Config.fTiltAnalogDeadzoneRadius * 100.f),
 							[&](int d) {
 								if (d == 0) {
-									Number("Deadzone radius", &g_Config.fTiltAnalogDeadzoneRadius, 0.0f, 0.95f, 0.01f, 0.0f,
+									Number("Deadzone radius", &g_Config.fTiltAnalogDeadzoneRadius, 0.0f, 0.95f, 0.01f,
+										   Config::GetDefaultValueFloat(&g_Config.fTiltAnalogDeadzoneRadius),
 										   [](float v) { return StringFromFormat("%.0f%%", v * 100.f); });
 								} else {
 									g_Config.fTiltAnalogDeadzoneRadius =
 										std::clamp(g_Config.fTiltAnalogDeadzoneRadius + d * 0.01f, 0.0f, 0.95f);
 								}
 							},
-							[&] { g_Config.fTiltAnalogDeadzoneRadius = 0.0f; }});
+							[] { Config::RestoreSettingToDefault(&g_Config.fTiltAnalogDeadzoneRadius); }});
 			rows.push_back({"Low-end radius", StringFromFormat("%.0f%%", g_Config.fTiltInverseDeadzone * 100.f),
 							[&](int d) {
 								if (d == 0) {
-									Number("Low-end radius", &g_Config.fTiltInverseDeadzone, 0.0f, 0.50f, 0.01f, 0.0f,
+									Number("Low-end radius", &g_Config.fTiltInverseDeadzone, 0.0f, 0.50f, 0.01f,
+										   Config::GetDefaultValueFloat(&g_Config.fTiltInverseDeadzone),
 										   [](float v) { return StringFromFormat("%.0f%%", v * 100.f); });
 								} else {
 									g_Config.fTiltInverseDeadzone = std::clamp(g_Config.fTiltInverseDeadzone + d * 0.01f, 0.0f, 0.50f);
 								}
 							},
-							[&] { g_Config.fTiltInverseDeadzone = 0.0f; }});
-			rows.push_back({"Circular deadzone", g_Config.bTiltCircularDeadzone ? "On" : "Off",
+							[] { Config::RestoreSettingToDefault(&g_Config.fTiltInverseDeadzone); }});
+			rows.push_back({"Circular deadzone", Toggle{g_Config.bTiltCircularDeadzone},
 							[&](int) { g_Config.bTiltCircularDeadzone = !g_Config.bTiltCircularDeadzone; },
-							[&] { g_Config.bTiltCircularDeadzone = false; }});
+							[] { Config::RestoreSettingToDefault(&g_Config.bTiltCircularDeadzone); }});
 		}
 		rows.push_back({"Sensitivity X", StringFromFormat("%d%%", g_Config.iTiltSensitivityX),
 						[&](int d) {
 							if (d == 0) {
 								float next = (float)g_Config.iTiltSensitivityX;
-								if (Number("Sensitivity X", &next, 10.f, 200.f, 5.f, 60.f,
+								if (Number("Sensitivity X", &next, 10.f, 200.f, 5.f,
+										   (float)Config::GetDefaultValueInt(&g_Config.iTiltSensitivityX),
 										   [](float v) { return StringFromFormat("%.0f%%", v); })) {
 									g_Config.iTiltSensitivityX = (int)std::round(next);
 								}
@@ -6560,12 +6818,13 @@ void Launcher::TiltSettings() {
 								g_Config.iTiltSensitivityX = std::clamp(g_Config.iTiltSensitivityX + d * 5, 10, 200);
 							}
 						},
-						[&] { g_Config.iTiltSensitivityX = 60; }});
+						[] { Config::RestoreSettingToDefault(&g_Config.iTiltSensitivityX); }});
 		rows.push_back({"Sensitivity Y", StringFromFormat("%d%%", g_Config.iTiltSensitivityY),
 						[&](int d) {
 							if (d == 0) {
 								float next = (float)g_Config.iTiltSensitivityY;
-								if (Number("Sensitivity Y", &next, 10.f, 200.f, 5.f, 60.f,
+								if (Number("Sensitivity Y", &next, 10.f, 200.f, 5.f,
+										   (float)Config::GetDefaultValueInt(&g_Config.iTiltSensitivityY),
 										   [](float v) { return StringFromFormat("%.0f%%", v); })) {
 									g_Config.iTiltSensitivityY = (int)std::round(next);
 								}
@@ -6573,13 +6832,13 @@ void Launcher::TiltSettings() {
 								g_Config.iTiltSensitivityY = std::clamp(g_Config.iTiltSensitivityY + d * 5, 10, 200);
 							}
 						},
-						[&] { g_Config.iTiltSensitivityY = 60; }});
-		rows.push_back({"Invert X", g_Config.bInvertTiltX ? "On" : "Off",
+						[] { Config::RestoreSettingToDefault(&g_Config.iTiltSensitivityY); }});
+		rows.push_back({"Invert X", Toggle{g_Config.bInvertTiltX},
 						[&](int) { g_Config.bInvertTiltX = !g_Config.bInvertTiltX; },
-						[&] { g_Config.bInvertTiltX = false; }});
-		rows.push_back({"Invert Y", g_Config.bInvertTiltY ? "On" : "Off",
+						[] { Config::RestoreSettingToDefault(&g_Config.bInvertTiltX); }});
+		rows.push_back({"Invert Y", Toggle{g_Config.bInvertTiltY},
 						[&](int) { g_Config.bInvertTiltY = !g_Config.bInvertTiltY; },
-						[&] { g_Config.bInvertTiltY = false; }});
+						[] { Config::RestoreSettingToDefault(&g_Config.bInvertTiltY); }});
 		rows.push_back({"Reset tilt calibration", ">", [&](int) {
 							g_Config.fTiltBaseAngleY = 0.0f;
 							Message("Tilt calibration reset", "Base angle has been reset to neutral.");
@@ -6618,11 +6877,11 @@ void Launcher::TouchAndGestureSettings() {
 		Rows(title, [&] {
 			const int analogMode = std::clamp(zone.iAnalogGesture, 0, 2);
 			std::vector<Row> rows{
-				{"Enable swipe / tap gestures", zone.bGestureControlEnabled ? "On" : "Off",
+				{"Enable swipe / tap gestures", Toggle{zone.bGestureControlEnabled},
 				 [&](int) { zone.bGestureControlEnabled = !zone.bGestureControlEnabled; },
 				 [&] { zone.bGestureControlEnabled = false; }},
 				{"Analog stick gesture", analogGestureNames[analogMode],
-				 [&](int d) {
+				 [&, analogMode](int d) {
 					 if (d == 0) {
 						 std::vector<std::string> choices;
 						 for (const char *name : analogGestureNames) {
@@ -6687,11 +6946,11 @@ void Launcher::TouchAndGestureSettings() {
 	Rows("Touch controls & gestures", [&] {
 		const int style = std::clamp(g_Config.iTouchButtonStyle, 0, 2);
 		std::vector<Row> rows{
-			{"On-screen touch controls", g_Config.bShowTouchControls ? "On" : "Off",
+			{"On-screen touch controls", Toggle{g_Config.bShowTouchControls},
 			 [&](int) { g_Config.bShowTouchControls = !g_Config.bShowTouchControls; },
-			 [&] { g_Config.bShowTouchControls = false; }},
+			 [] { Config::RestoreSettingToDefault(&g_Config.bShowTouchControls); }},
 			{"Button style", styleNames[style],
-			 [&](int d) {
+			 [&, style](int d) {
 				 if (d == 0) {
 					 std::vector<std::string> choices;
 					 for (const char *name : styleNames) {
@@ -6705,12 +6964,12 @@ void Launcher::TouchAndGestureSettings() {
 					 g_Config.iTouchButtonStyle = (style + (d < 0 ? 2 : 1)) % 3;
 				 }
 			 },
-			 [&] { g_Config.iTouchButtonStyle = 1; }},
+			 [] { Config::RestoreSettingToDefault(&g_Config.iTouchButtonStyle); }},
 			{"Button opacity", StringFromFormat("%d%%", g_Config.iTouchButtonOpacity),
 			 [&](int d) {
 				 if (d == 0) {
 					 float next = (float)g_Config.iTouchButtonOpacity;
-					 if (Number("Button opacity", &next, 0.f, 100.f, 5.f, 65.f,
+					 if (Number("Button opacity", &next, 0.f, 100.f, 5.f, (float)Config::GetDefaultValueInt(&g_Config.iTouchButtonOpacity),
 								[](float v) { return StringFromFormat("%.0f%%", v); })) {
 						 g_Config.iTouchButtonOpacity = (int)std::round(next);
 					 }
@@ -6718,13 +6977,14 @@ void Launcher::TouchAndGestureSettings() {
 					 g_Config.iTouchButtonOpacity = std::clamp(g_Config.iTouchButtonOpacity + d * 5, 0, 100);
 				 }
 			 },
-			 [&] { g_Config.iTouchButtonOpacity = 65; }},
+			 [] { Config::RestoreSettingToDefault(&g_Config.iTouchButtonOpacity); }},
 			{"Auto-hide after seconds",
 			 g_Config.iTouchButtonHideSeconds <= 0 ? std::string(Tr("Never")) : StringFromFormat("%ds", g_Config.iTouchButtonHideSeconds),
 			 [&](int d) {
 				 if (d == 0) {
 					 float next = (float)g_Config.iTouchButtonHideSeconds;
-					 if (Number("Auto-hide after seconds", &next, 0.f, 300.f, 5.f, 20.f,
+					 if (Number("Auto-hide after seconds", &next, 0.f, 300.f, 5.f,
+					            (float)Config::GetDefaultValueInt(&g_Config.iTouchButtonHideSeconds),
 								[](float v) { return v <= 0.f ? std::string(Tr("Never")) : StringFromFormat("%.0fs", v); })) {
 						 g_Config.iTouchButtonHideSeconds = (int)std::round(next);
 					 }
@@ -6732,22 +6992,22 @@ void Launcher::TouchAndGestureSettings() {
 					 g_Config.iTouchButtonHideSeconds = std::clamp(g_Config.iTouchButtonHideSeconds + d * 5, 0, 300);
 				 }
 			 },
-			 [&] { g_Config.iTouchButtonHideSeconds = 20; }},
-			{"Touch gliding", g_Config.bTouchGliding ? "On" : "Off",
+			 [] { Config::RestoreSettingToDefault(&g_Config.iTouchButtonHideSeconds); }},
+			{"Touch gliding", Toggle{g_Config.bTouchGliding},
 			 [&](int) { g_Config.bTouchGliding = !g_Config.bTouchGliding; },
-			 [&] { g_Config.bTouchGliding = false; }},
-			{"Hide stick background", g_Config.touchControlsLandscape.bHideStickBackground ? "On" : "Off",
+			 [] { Config::RestoreSettingToDefault(&g_Config.bTouchGliding); }},
+			{"Hide stick background", Toggle{g_Config.touchControlsLandscape.bHideStickBackground},
 			 [&](int) { g_Config.touchControlsLandscape.bHideStickBackground = !g_Config.touchControlsLandscape.bHideStickBackground; },
 			 [&] { g_Config.touchControlsLandscape.bHideStickBackground = false; }},
-			{"Auto-center analog stick", g_Config.bAutoCenterTouchAnalog ? "On" : "Off",
+			{"Auto-center analog stick", Toggle{g_Config.bAutoCenterTouchAnalog},
 			 [&](int) { g_Config.bAutoCenterTouchAnalog = !g_Config.bAutoCenterTouchAnalog; },
-			 [&] { g_Config.bAutoCenterTouchAnalog = false; }},
-			{"Sticky D-pad", g_Config.bStickyTouchDPad ? "On" : "Off",
+			 [] { Config::RestoreSettingToDefault(&g_Config.bAutoCenterTouchAnalog); }},
+			{"Sticky D-pad", Toggle{g_Config.bStickyTouchDPad},
 			 [&](int) { g_Config.bStickyTouchDPad = !g_Config.bStickyTouchDPad; },
-			 [&] { g_Config.bStickyTouchDPad = false; }},
-			{"Disable D-pad diagonals", g_Config.bDisableDpadDiagonals ? "On" : "Off",
+			 [] { Config::RestoreSettingToDefault(&g_Config.bStickyTouchDPad); }},
+			{"Disable D-pad diagonals", Toggle{g_Config.bDisableDpadDiagonals},
 			 [&](int) { g_Config.bDisableDpadDiagonals = !g_Config.bDisableDpadDiagonals; },
-			 [&] { g_Config.bDisableDpadDiagonals = false; }},
+			 [] { Config::RestoreSettingToDefault(&g_Config.bDisableDpadDiagonals); }},
 			{"Left-side gestures", ">", [&](int) { editGestureZone("Left-side gestures", g_Config.gestureControls[0]); }},
 			{"Right-side gestures", ">", [&](int) { editGestureZone("Right-side gestures", g_Config.gestureControls[1]); }},
 		};
@@ -6851,38 +7111,6 @@ void Launcher::Controls(Entry *entry) {
 		"Controller / Input",
 		[&] {
 			std::vector<Row> rows{
-				{"Controller profiles", ">", [&](int) { ControllerProfiles(); }},
-				{"Input options", ">",
-				 [&](int) {
-					 Rows("Input options", [&] {
-						 return std::vector<Row>{
-							 {"Trigger threshold", StringFromFormat("%.0f%%", g_Config.fAnalogTriggerThreshold * 100),
-							  [&](int) { Number("Trigger threshold", &g_Config.fAnalogTriggerThreshold, .05f, 1, .05f, .75f); }},
-							 {"Stick-to-digital threshold", StringFromFormat("%.0f%%", g_Config.fAnalogStickThreshold * 100),
-							  [&](int) { Number("Stick-to-digital threshold", &g_Config.fAnalogStickThreshold, .05f, 1, .05f, .75f); }},
-							 {"Analog limiter deadzone", StringFromFormat("%.0f%%", g_Config.fAnalogLimiterDeadzone * 100),
-							  [&](int) { Number("Analog limiter deadzone", &g_Config.fAnalogLimiterDeadzone, 0, 1, .05f, .6f); }},
-							 {"Right stick maps to face buttons", g_Config.bRightStickFaceButtons ? "On" : "Off",
-							  [&](int) { g_Config.bRightStickFaceButtons = !g_Config.bRightStickFaceButtons; }},
-							 {"Allow combo mappings", g_Config.bAllowMappingCombos ? "On" : "Off",
-							  [&](int) { g_Config.bAllowMappingCombos = !g_Config.bAllowMappingCombos; }},
-							 {"Strict combo input order", g_Config.bStrictComboOrder ? "On" : "Off",
-							  [&](int) { g_Config.bStrictComboOrder = !g_Config.bStrictComboOrder; }},
-#if defined(__SWITCH2__)
-							 // Minus on a game: another console plays it too (Shared), or alone (Guest only)
-							 {"GameShare player", g_Config.iSwitchGameSharePlayer == 1 ? "Guest only" : "Shared",
-							  [&](int) { g_Config.iSwitchGameSharePlayer = g_Config.iSwitchGameSharePlayer == 1 ? 0 : 1; }},
-#endif
-							 {"Restore default mapping", ">",
-							  [&](int) {
-								  if (Ask("Restore controls?", "Replace the current controller bindings")) {
-									  KeyMap::RestoreDefault();
-									  KeyMap::UpdateNativeMenuKeys();
-								  }
-							  }},
-						 };
-					 });
-				 }},
 				{"Emulator shortcuts", ">",
 				 [&](int) {
 					 const std::vector<int> shortcuts{
@@ -6901,8 +7129,40 @@ void Launcher::Controls(Entry *entry) {
 					 };
 					 Rows("Emulator shortcuts", [&] { return mappingRows(shortcuts); }, -1, shortcutPage);
 				 }},
+				{"Controller profiles", ">", [&](int) { ControllerProfiles(); }},
 				{"Analog stick calibration", ">", [&](int) { AnalogCalibration(); }},
 				{"Gyro / Tilt controls", ">", [&](int) { TiltSettings(); }},
+				{"Input options", ">",
+				 [&](int) {
+					 Rows("Input options", [&] {
+						 return std::vector<Row>{
+							 {"Trigger threshold", StringFromFormat("%.0f%%", g_Config.fAnalogTriggerThreshold * 100),
+							  [&](int) { Number("Trigger threshold", &g_Config.fAnalogTriggerThreshold, .05f, 1, .05f, .75f); }},
+							 {"Stick-to-digital threshold", StringFromFormat("%.0f%%", g_Config.fAnalogStickThreshold * 100),
+							  [&](int) { Number("Stick-to-digital threshold", &g_Config.fAnalogStickThreshold, .05f, 1, .05f, .75f); }},
+							 {"Analog limiter deadzone", StringFromFormat("%.0f%%", g_Config.fAnalogLimiterDeadzone * 100),
+							  [&](int) { Number("Analog limiter deadzone", &g_Config.fAnalogLimiterDeadzone, 0, 1, .05f, .6f); }},
+							 {"Right stick maps to face buttons", Toggle{g_Config.bRightStickFaceButtons},
+							  [&](int) { g_Config.bRightStickFaceButtons = !g_Config.bRightStickFaceButtons; }},
+							 {"Allow combo mappings", Toggle{g_Config.bAllowMappingCombos},
+							  [&](int) { g_Config.bAllowMappingCombos = !g_Config.bAllowMappingCombos; }},
+							 {"Strict combo input order", Toggle{g_Config.bStrictComboOrder},
+							  [&](int) { g_Config.bStrictComboOrder = !g_Config.bStrictComboOrder; }},
+#if defined(__SWITCH2__)
+							 // Minus on a game: another console plays it too (Shared), or alone (Guest only)
+							 {"GameShare player", g_Config.iSwitchGameSharePlayer == 1 ? "Guest only" : "Shared",
+							  [&](int) { g_Config.iSwitchGameSharePlayer = g_Config.iSwitchGameSharePlayer == 1 ? 0 : 1; }},
+#endif
+							 {"Restore default mapping", ">",
+							  [&](int) {
+								  if (Ask("Restore controls?", "Replace the current controller bindings")) {
+									  KeyMap::RestoreDefault();
+									  KeyMap::UpdateNativeMenuKeys();
+								  }
+							  }},
+						 };
+					 });
+				 }},
 				{"Touch controls & gestures", ">", [&](int) { TouchAndGestureSettings(); }},
 			};
 			auto mapped = mappingRows(buttons);
@@ -6933,16 +7193,16 @@ void Launcher::PerGameSettings(Entry &entry) {
 	Rows("Game settings",
 		 [&] {
 			 return std::vector<Row>{
-				 {"CPU / Emulation", ">", [&](int) { ConfigSettings("CPU", &entry); }},
 				 {"Graphics", ">", [&](int) { ConfigSettings("Graphics", &entry); }},
 				 {"Frame Generation", ">", [&](int) { FrameGeneration(&entry); }},
-				 {"Audio", ">", [&](int) { ConfigSettings("Sound", &entry); }},
-				 {"PSP system", ">", [&](int) { ConfigSettings("SystemParam", &entry); }},
 				 {"Controller / Input", ">", [&](int) { Controls(&entry); }},
-				 {"Networking", ">", [&](int) { ConfigSettings("Network", &entry); }},
+				 {"CPU / Emulation", ">", [&](int) { ConfigSettings("CPU", &entry); }},
+				 {"Audio", ">", [&](int) { ConfigSettings("Sound", &entry); }},
 				 {"Cheats", ">", [&](int) { Cheats(entry); }},
-				 {"RetroAchievements", ">", [&](int) { AchievementSettings(&entry); }},
 				 {"Texture packs", ">", [&](int) { TexturePacks(entry); }},
+				 {"PSP system", ">", [&](int) { ConfigSettings("SystemParam", &entry); }},
+				 {"Networking", ">", [&](int) { ConfigSettings("Network", &entry); }},
+				 {"RetroAchievements", ">", [&](int) { AchievementSettings(&entry); }},
 			 };
 		 },
 		 -1, {nullptr, -1, "Emulator", {}, "PPSSPP", entry.title});
@@ -7007,7 +7267,7 @@ void Launcher::Cheats(Entry &entry) {
 	auto cheats = engine.FileInfo(&errors);
 	Rows("Cheats", [&] {
 		std::vector<Row> rows{
-			{"Enable cheats", g_Config.bEnableCheats ? "On" : "Off",
+			{"Enable cheats", Toggle{g_Config.bEnableCheats},
 			 [&](int) {
 				 g_Config.bEnableCheats = !g_Config.bEnableCheats;
 				 g_Config.bReloadCheats = true;
@@ -7019,7 +7279,7 @@ void Launcher::Cheats(Entry &entry) {
 			if (cheat.IsTitle(&title) || cheat.IsPostComment(&title)) {
 				continue;
 			}
-			rows.push_back({cheat.name, cheat.enabled ? "On" : "Off", [&, cheat](int) {
+			rows.push_back({cheat.name, Toggle{cheat.enabled}, [&, cheat](int) {
 								std::string data;
 								if (!File::ReadBinaryFileToString(engine.CheatFilename(), &data)) {
 									return;

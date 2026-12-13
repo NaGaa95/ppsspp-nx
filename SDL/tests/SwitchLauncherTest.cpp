@@ -76,6 +76,44 @@ int main() {
 			}
 		}
 	}
+	{
+		// The default grid: four wide icons side by side, three rows.
+		const LibraryGrid grid = LayoutLibraryGrid(std::vector<bool>(26, true), 4, 3, 28);
+		assert(grid.cells.size() == 26 && grid.rowCount == 7);
+		assert(grid.cells[3].row == 0 && grid.cells[4].row == 1 && grid.cells[11].row == 2 && grid.cells[12].row == 3);
+		assert(grid.cells[0].y == grid.cells[12].y && grid.cells[0].x == grid.cells[4].x);
+	}
+	assert(LayoutLibraryGrid({}, 4, 3, 28).cells.empty());
+	for (int columns = 2; columns <= 6; ++columns) {
+		for (int rows = 1; rows <= 4; ++rows) {
+			for (float title : {0.f, 28.f}) {
+				for (int pattern = 0; pattern < 4; ++pattern) {
+					std::vector<bool> wide;
+					for (int i = 0; i < 60; ++i) {
+						wide.push_back(pattern == 0 || (pattern == 2 && i % 3) || (pattern == 3 && i % 7 == 0));
+					}
+					const LibraryGrid grid = LayoutLibraryGrid(wide, columns, rows, title);
+					assert(grid.cells.size() == wide.size() && grid.cells.back().row == grid.rowCount - 1);
+					for (size_t i = 0; i < grid.cells.size(); ++i) {
+						const LibraryCell &cell = grid.cells[i];
+						assert(cell.width > 0 && cell.height == grid.cells[0].height);
+						assert(cell.x >= 40 && cell.x + cell.width <= 1240.5f);
+						assert(cell.y >= 84 && cell.y + cell.height + title <= 672);
+						if (!i) {
+							continue;
+						}
+						const LibraryCell &previous = grid.cells[i - 1];
+						if (previous.row == cell.row) {
+							assert(cell.x - previous.x - previous.width >= 24);
+						} else {
+							assert(cell.row == previous.row + 1);
+							assert(cell.row % rows == 0 || cell.y >= previous.y + previous.height + title);
+						}
+					}
+				}
+			}
+		}
+	}
 	bool trigger = false;
 	assert(!TriggerPressed(12000, trigger));
 	assert(TriggerPressed(32767, trigger));
@@ -119,26 +157,33 @@ int main() {
 	assert(SliderValue(65535, 0, 65535, 100) == 65535);
 	assert(std::abs(SliderValue(.369f, .02f, .98f, .01f) - .37f) < .0001f);
 
-	for (auto section : {"General", "CPU", "Graphics", "Textures", "Performance", "Speed", "Sound", "SystemParam", "Control", "Network"}) {
-		const auto &keys = LauncherSettingKeys(section);
+	// Every setting is on one page, and every page can be reached from the settings menu.
+	std::vector<std::string_view> sections{"General", "CPU", "Graphics", "Sound", "SystemParam", "Network"};
+	const std::set<std::string_view> otherPages{"DisplayLayout", "Shaders", "Firmware", "DeveloperTools"};
+	std::set<std::string_view> seen;
+	for (size_t i = 0; i < sections.size(); ++i) {
+		const auto &keys = LauncherSettingKeys(sections[i]);
 		assert(!keys.empty());
-		assert(std::set<std::string_view>(keys.begin(), keys.end()).size() == keys.size());
 		for (auto key : keys) {
+			assert(seen.insert(key).second);
+			if (key[0] == '>') {
+				if (!otherPages.count(key.substr(1))) {
+					sections.push_back(key.substr(1));
+				}
+				continue;
+			}
 			assert(key != "FileLogging" && key != "CheckForNewVersion" && key != "DiscordRichPresence");
 			assert(key != "VulkanDevice" && key != "CameraDevice" && key != "ExternalDisplay" && key != "GpuLogProfiler");
 			assert(key != "AndroidAudioBackend" && key != "AudioDevice" && key != "MicDevice" && key != "HapticFeedback");
-			assert(key != "EnableUPnP");
+			// Free space is always read quickly here, so it's always accurate.
+			assert(key != "EnableUPnP" && key != "ReportAccurateFreeStorageSpace");
 		}
 	}
 	assert(LauncherSettingKeys("Graphics")[1] == "InternalResolution");
-	auto hasKey = [](std::string_view section, std::string_view target) {
-		const auto &keys = LauncherSettingKeys(section);
-		return std::find(keys.begin(), keys.end(), target) != keys.end();
-	};
-	assert(hasKey("CPU", "ForceLagSync2") && hasKey("CPU", "CacheFullIsoInRam"));
-	assert(hasKey("Graphics", "SoftwareRenderer") && hasKey("Graphics", "LimitFrameRateTo30"));
-	assert(hasKey("Sound", "UISound") && hasKey("Sound", "UIVolume") && hasKey("Sound", "UISoundTheme") && hasKey("Sound", "GamePreviewVolume"));
-	assert(hasKey("SystemParam", "HomeScreenStyle") && hasKey("SystemParam", "GameBootAnimation"));
+	for (auto key : {"ForceLagSync2", "CacheFullIsoInRam", "SoftwareRenderer", "LimitFrameRateTo30", "UISound", "UIVolume", "UISoundTheme",
+					 "GamePreviewVolume", "HomeScreenStyle", "GameBootAnimation"}) {
+		assert(seen.count(key));
+	}
 	assert(LauncherSettingKeys("Debugger").empty());
 	puts("Switch launcher: library identity, paging, labels, slider bounds and supported settings passed");
 	return 0;

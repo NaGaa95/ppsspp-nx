@@ -21,6 +21,7 @@ namespace RoutingImGui {
 struct IO { bool WantCaptureKeyboard = false, WantCaptureMouse = false; } io;
 IO &GetIO() { return io; }
 }
+static bool IsFullscreenToggleKey(const KeyInput &) { return false; }
 void RouteKey(const KeyInput &key) {
 	// KEY_ROUTE
 }
@@ -53,9 +54,11 @@ bool WriteLauncherConfig(IniFile &config) // WRITE_CONFIG
 struct LauncherProbe {
 	IniFile ini_;
 	Section *appearance_;
-	bool classic_ = false, animations_ = true, titles_ = true, showRegions_ = true, updateAtBoot_ = true, badges_ = true;
+	// THEMES
+	Theme theme_ = Theme::WAVES;
+	bool animations_ = true, titles_ = true, showRegions_ = true, updateAtBoot_ = true, badges_ = true, playGamePreview_ = true;
 	// COLUMN_DEFAULT
-	int rows_ = 2, view_ = 1;
+	int rows_ = 3, view_ = 1;
 	std::set<std::string> favorites_;
 	std::vector<std::string> recentKeys_;
 	LauncherProbe() {
@@ -154,7 +157,17 @@ int main(int argc, char **argv) {
 	puts("Switch menu keys passed: physical A confirm/B back, independent PSP preferences/mappings, keyboard and shoulders.");
 	TestWidgets();
 	configPath = std::string(argv[1]) + "/launcher.ini"; CONFIG_PATH = configPath.c_str();
-	assert(LauncherProbe().columns_ == 6);
+	assert(LauncherProbe().columns_ == 4 && LauncherProbe().theme_ == LauncherProbe::Theme::WAVES);
+	{
+		// The grid size and theme of older versions.
+		LauncherProbe p; p.appearance_->Set("Classic", true); p.appearance_->Set("Columns", 6); p.appearance_->Set("Rows", 2);
+		for (const char *key : {"Theme", "GridColumns", "GridRows"}) { p.appearance_->Delete(key); }
+		assert(WriteLauncherConfig(p.ini_));
+		LauncherProbe old; assert(old.theme_ == LauncherProbe::Theme::CLASSIC && old.columns_ == 4 && old.rows_ == 3);
+		old.theme_ = LauncherProbe::Theme::SYMBOLS; old.SaveAppearance();
+		bool classic; assert(!old.appearance_->Get("Classic", &classic));
+		assert(LauncherProbe().theme_ == LauncherProbe::Theme::SYMBOLS);
+	}
 	{
 		LauncherProbe p; p.columns_ = 5; p.favorites_.insert("favorite");
 		p.ini_.GetOrCreateSection("Aliases")->Set("game", "Custom title");
@@ -162,27 +175,27 @@ int main(int argc, char **argv) {
 	}
 	assert(LauncherProbe().columns_ == 5);
 	{
-		LauncherProbe p; p.columns_ = 6; p.classic_ = true; p.animations_ = false; p.titles_ = false; p.rows_ = 3;
+		LauncherProbe p; p.columns_ = 6; p.theme_ = LauncherProbe::Theme::CLASSIC; p.animations_ = false; p.titles_ = false; p.rows_ = 2;
 		p.SaveAppearance();
 	}
 	{
-		LauncherProbe p; assert(p.columns_ == 6 && p.rows_ == 3 && p.classic_ && !p.animations_ && !p.titles_);
+		LauncherProbe p; assert(p.columns_ == 6 && p.rows_ == 2 && p.theme_ == LauncherProbe::Theme::CLASSIC && !p.animations_ && !p.titles_);
 		std::string alias; assert(p.ini_.GetOrCreateSection("Aliases")->Get("game", &alias) && alias == "Custom title");
 		assert(p.favorites_.count("favorite"));
 	}
 	for (unsigned failure : {1u, 2u}) {
-		LauncherProbe p; p.columns_ = 8; p.appearance_->Set("Columns", p.columns_);
+		LauncherProbe p; p.columns_ = 3; p.appearance_->Set("GridColumns", p.columns_);
 		renameCall = 0; failRename = failure; assert(!WriteLauncherConfig(p.ini_)); failRename = 0;
 		assert(LauncherProbe().columns_ == 6);
 	}
 	{
-		LauncherProbe p; p.appearance_->Set("Columns", 8);
+		LauncherProbe p; p.appearance_->Set("GridColumns", 3);
 		renameCall = 0; failCommitAndRollback = true; assert(!WriteLauncherConfig(p.ini_)); failCommitAndRollback = false;
 		assert(LauncherProbe().columns_ == 6);
 		LauncherProbe restored; restored.SaveAppearance(); assert(LauncherProbe().columns_ == 6);
 	}
 	IniFile full; full.GetOrCreateSection("Test")->Set("Data", std::string(1024, 'x'));
 	assert(!full.Save(Path("/dev/full")));
-	puts("Launcher persistence passed: six-cover default, save/restart, existing-target replacement, other preferences/aliases/favorites, failed rename/rollback, short writes.");
+	puts("Launcher persistence passed: four by three default, older settings, save/restart, existing-target replacement, other preferences/aliases/favorites, failed rename/rollback, short writes.");
 	KeyMap::ClearAllMappings();
 }

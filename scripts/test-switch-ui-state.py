@@ -46,7 +46,8 @@ def main():
     route_end = native.index("// Leave volume keys", route_start)
     axis_start = native.index("if (g_screenManager->PassInputToMapper()", native.index("void NativeAxis("))
     axis_end = native.index("QueuedEvent ev", axis_start)
-    load_start = launcher.index('appearance_->Get("Classic"')
+    load_start = launcher.index("std::string theme;", launcher.index("bool Launcher::Init()"))
+    themes = launcher.index("enum class Theme {")
     load_end = launcher.index("for (auto &[key, value]", load_start)
     save = body(read("SDL/SwitchLauncher.cpp", args.baseline_save), "void Launcher::Save()") if args.baseline_save else body(launcher, "void Launcher::SaveAppearance()")
     save = save.replace('g_Config.Save("SwitchLauncher");', "").replace("File::Rename", "HorizonFiles::Rename")
@@ -65,6 +66,7 @@ def main():
         "WRITE_CONFIG": body(launcher, "bool WriteLauncherConfig(").replace("File::Rename", "HorizonFiles::Rename"),
         "LOAD_CONFIG": body(launcher, "bool LoadLauncherConfig("),
         "LOAD_APPEARANCE": launcher[load_start:load_end], "SAVE_APPEARANCE": save,
+        "THEMES": launcher[themes:launcher.index("constexpr const char *THEME_NAMES", themes)].replace("constexpr const", "static constexpr const"),
         "COLUMN_DEFAULT": re.search(r"int columns_\s*=\s*\d+;", launcher).group(),
         "POPUP_CLICK": body(popups, "void PopupMultiChoice::HandleClick("),
         "POPUP_CHOICE": body(popups, "void PopupMultiChoice::ChoiceCallback("),

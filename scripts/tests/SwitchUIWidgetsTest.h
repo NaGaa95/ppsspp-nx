@@ -52,6 +52,7 @@ struct PopupMultiChoice {
 	std::string_view TranslateChoice(int i) { return names.at(i); }
 	bool PostChoiceCallback(int) { return true; }
 	void UpdateText() {}
+	void RefreshChoices() {}
 	void HandleClick(UI::EventParams &e) // POPUP_CLICK
 	void ChoiceCallback(int num) // POPUP_CHOICE
 };

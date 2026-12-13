@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -81,6 +82,67 @@ inline int LibraryMove(int selection, int direction, int columns, int rows, int 
 	return !direction || next < pageStart || next >= pageEnd ? selection : next;
 }
 
+// The PSP's ICON0.PNG is 144x80.
+constexpr float ICON_ASPECT = 80.f / 144.f;
+
+struct LibraryCell {
+	int row = 0;
+	float x = 0, y = 0, width = 0, height = 0;
+};
+
+struct LibraryGrid {
+	std::vector<LibraryCell> cells;
+	int rowCount = 0;
+};
+
+// Every card of the grid has the same height, so wide icons and box art line up. `columns` wide icons fit
+// side by side. Box art is narrower, so more of it does.
+inline LibraryGrid LayoutLibraryGrid(const std::vector<bool> &wide, int columns, int rows, float titleHeight) {
+	constexpr float left = 40, top = 84, areaWidth = 1200, areaHeight = 588, columnGap = 24, rowGap = 14;
+	const int count = (int)wide.size();
+	LibraryGrid grid;
+	if (!count || columns <= 0 || rows <= 0) {
+		return grid;
+	}
+	const bool anyWide = std::find(wide.begin(), wide.end(), true) != wide.end();
+	float height = (areaHeight - (rows - 1) * rowGap) / rows - titleHeight;
+	if (anyWide) {
+		height = std::min(height, (areaWidth - (columns - 1) * columnGap) / columns * ICON_ASPECT);
+	}
+	height = std::floor(height);
+	const float iconWidth = std::floor(height / ICON_ASPECT), coverWidth = std::floor(height * 2 / 3);
+	const float rowWidth = anyWide ? columns * iconWidth + (columns - 1) * columnGap : areaWidth;
+	const float rowLeft = left + (areaWidth - rowWidth) / 2;
+	float spread = 0;
+	for (int first = 0; first < count; ++grid.rowCount) {
+		int last = first;
+		float used = 0;
+		for (; last < count; ++last) {
+			const float next = used + (last > first ? columnGap : 0) + (wide[last] ? iconWidth : coverWidth);
+			if (last > first && next > rowWidth) {
+				break;
+			}
+			used = next;
+		}
+		// Spread what is left over a full row between its cards, unless that would pull them apart.
+		// The last row keeps the spacing of the one above.
+		const float room = last - first > 1 ? (rowWidth - used) / (last - first - 1) : 0;
+		spread = last == count ? std::min(spread, room) : room <= 14 ? room : 0;
+		float x = rowLeft;
+		for (; first < last; ++first) {
+			const float width = wide[first] ? iconWidth : coverWidth;
+			grid.cells.push_back({grid.rowCount, x, 0, width, height});
+			x += width + columnGap + spread;
+		}
+	}
+	const float pitch = height + titleHeight + rowGap;
+	const float y = top + (areaHeight + rowGap - std::min(rows, grid.rowCount) * pitch) / 2;
+	for (LibraryCell &cell : grid.cells) {
+		cell.y = y + cell.row % rows * pitch;
+	}
+	return grid;
+}
+
 inline bool TriggerPressed(int value, bool &previous) {
 	const bool pressed = value > 18000;
 	const bool rising = pressed && !previous;
@@ -139,108 +201,43 @@ inline float SliderValue(float value, float minimum, float maximum, float step) 
 	return std::clamp(minimum + std::round((value - minimum) / step) * step, minimum, maximum);
 }
 
-// Only settings with a working Switch consumer belong in the SDL frontend.
-// Their order is independent of the cross-platform configuration file layout.
+// Only settings with a working Switch consumer belong in the SDL frontend, the ones used most first.
+// A key starting with '>' opens that page.
 inline const std::vector<std::string_view> &LauncherSettingKeys(std::string_view section) {
-	static const std::vector<std::string_view> general{
-		"AutoLoadSaveState", "SaveStateSlotCount", "EnableStateUndo", "ConfirmLoadState", "RewindSnapshotInterval",
-		"ScreenshotMode",	 "ScreenshotsAsPNG",   "EnableCheats",	  "EnablePlugins",	  "ReportAccurateFreeStorageSpace",
-	};
-	static const std::vector<std::string_view> cpu{
-		"CPUCore",
-		"CPUSpeed",
-		"ForceLagSync2",
-		"FastMemoryAccess",
-		"CacheFullIsoInRam",
-		"IOTimingMethod",
-	};
-	static const std::vector<std::string_view> graphics{
-		"GraphicsBackend", "InternalResolution", "SoftwareRenderer",	  "MultiSampleLevel",	  "VerticalSync",	  "LowLatencyPresent",
-		"InflightFrames",  "LimitFrameRateTo30", "FrameSkip",			  "AutoFrameSkip",		  "RenderDuplicateFrames",
-		"TextureFiltering", "Smart2DTexFiltering", "AnisotropyLevel",
-	};
-	static const std::vector<std::string_view> textures{
-		"TexScalingLevel", "TexScalingType", "TexDeposterize", "ReplaceTextures", "ReplacementTextureLoadSpeed",
-	};
-	static const std::vector<std::string_view> performance{
-		"SkipBufferEffects",
-		"SkipGPUReadbackMode",
-		"BloomHack",
-		"DepthRasterMode",
-	};
-	static const std::vector<std::string_view> speed{
-		"AltSpeedPercent",
-		"AltSpeedPercent2",
-		"AnalogAltSpeedPercent",
-	};
-	static const std::vector<std::string_view> audio{
-		"SwitchAudioBackend", "SwitchAudioBuffer", "Enable", "GameVolume", "ReverbRelativeVolume", "AltSpeedRelativeVolume",
-		"AchievementVolume",  "UISound",		   "UIVolume", "UISoundTheme", "GamePreviewVolume", "AudioSyncMode", "FillAudioGaps",
-	};
-	static const std::vector<std::string_view> system{
-		"PSPModel", "NickName", "GameLanguage", "ButtonPreference", "ParamTimeFormat", "ParamDateFormat", "DayLightSavings",
-		"HomeScreenStyle", "GameBootAnimation", "MemStickSize",
-	};
-	static const std::vector<std::string_view> controls{
-		"ShowTouchControls", "TouchButtonStyle", "TouchButtonOpacity", "TouchButtonHideSeconds", "TouchGliding",
-		"DisableDpadDiagonals", "AutoCenterTouchAnalog", "StickyTouchDPad",
-	};
-	static const std::vector<std::string_view> network{
-		"EnableWlan",
-		"EnableAdhocServer",
-		"proAdhocServer",
-		"AdhocServerRelayMode",
-		"AdhocUseUdp",
-		"AdhocRelayModeEnetPdpReliable",
-		"PortOffset",
-		"InfrastructureUsername",
-		"InfrastructureAutoDNS",
-		"PrimaryDNSServer",
-		"MinTimeout",
-		"ForcedFirstConnect",
-		"EnableNetworkChat",
-		"ChatButtonPosition",
-		"ChatScreenPosition",
-		"ChatTimestamps",
-		"EnableQuickChat",
-		"QuickChat1",
-		"QuickChat2",
-		"QuickChat3",
-		"QuickChat4",
-		"QuickChat5",
+	static const std::map<std::string_view, std::vector<std::string_view>> pages{
+		{"General",
+		 {"AutoLoadSaveState", "RewindSnapshotInterval", "ConfirmLoadState", "EnableCheats", "EnablePlugins", ">GeneralAdvanced"}},
+		{"GeneralAdvanced", {"SaveStateSlotCount", "EnableStateUndo", "ScreenshotMode", "ScreenshotsAsPNG"}},
+		{"CPU", {"CPUSpeed", ">Speed", "IOTimingMethod", "ForceLagSync2", ">CPUAdvanced"}},
+		{"CPUAdvanced", {"CPUCore", "FastMemoryAccess", "CacheFullIsoInRam"}},
+		{"Speed", {"AltSpeedPercent", "AltSpeedPercent2", "AnalogAltSpeedPercent"}},
+		{"Graphics",
+		 {"GraphicsBackend", "InternalResolution", ">DisplayLayout", ">Shaders", "FrameSkip", "AutoFrameSkip", "LimitFrameRateTo30",
+		  "TextureFiltering", "AnisotropyLevel", "MultiSampleLevel", "ReplaceTextures", ">Textures", ">Performance", ">GraphicsAdvanced"}},
+		{"GraphicsAdvanced",
+		 {"VerticalSync", "LowLatencyPresent", "InflightFrames", "RenderDuplicateFrames", "Smart2DTexFiltering",
+		  "ReplacementTextureLoadSpeed", "SoftwareRenderer"}},
+		{"Textures", {"TexScalingLevel", "TexScalingType", "TexDeposterize"}},
+		{"Performance", {"SkipBufferEffects", "SkipGPUReadbackMode", "BloomHack", "DepthRasterMode"}},
+		{"Sound",
+		 {"Enable", "GameVolume", "SwitchAudioBuffer", "UISound", "UIVolume", "UISoundTheme", "GamePreviewVolume", ">SoundAdvanced"}},
+		{"SoundAdvanced", {"SwitchAudioBackend", "AudioSyncMode", "FillAudioGaps", "ReverbRelativeVolume", "AltSpeedRelativeVolume"}},
+		{"SystemParam",
+		 {">Firmware", "GameLanguage", "NickName", "ButtonPreference", "PSPModel", "HomeScreenStyle", "GameBootAnimation",
+		  ">SystemParamAdvanced"}},
+		{"SystemParamAdvanced", {"ParamDateFormat", "ParamTimeFormat", "DayLightSavings", "MemStickSize", ">DeveloperTools"}},
+		{"Network",
+		 {"EnableWlan", "proAdhocServer", "EnableAdhocServer", "InfrastructureUsername", ">NetworkChat", ">NetworkAdvanced"}},
+		{"NetworkChat",
+		 {"EnableNetworkChat", "ChatButtonPosition", "ChatScreenPosition", "ChatTimestamps", "EnableQuickChat", "QuickChat1", "QuickChat2",
+		  "QuickChat3", "QuickChat4", "QuickChat5"}},
+		{"NetworkAdvanced",
+		 {"AdhocServerRelayMode", "AdhocUseUdp", "AdhocRelayModeEnetPdpReliable", "PortOffset", "InfrastructureAutoDNS", "PrimaryDNSServer",
+		  "MinTimeout", "ForcedFirstConnect"}},
 	};
 	static const std::vector<std::string_view> empty;
-	if (section == "General") {
-		return general;
-	}
-	if (section == "CPU") {
-		return cpu;
-	}
-	if (section == "Graphics") {
-		return graphics;
-	}
-	if (section == "Textures") {
-		return textures;
-	}
-	if (section == "Performance") {
-		return performance;
-	}
-	if (section == "Speed") {
-		return speed;
-	}
-	if (section == "Sound") {
-		return audio;
-	}
-	if (section == "SystemParam") {
-		return system;
-	}
-	if (section == "Control") {
-		return controls;
-	}
-	if (section == "Network") {
-		return network;
-	}
-	return empty;
+	const auto page = pages.find(section);
+	return page == pages.end() ? empty : page->second;
 }
 
 } // namespace SwitchLauncher
