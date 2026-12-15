@@ -352,6 +352,9 @@ enum class Theme {
 };
 // In launcher.ini.
 constexpr const char *THEME_KEYS[] = {"waves", "symbols", "classic"};
+// The tab the library opens on. After the first, the views in LibraryView order.
+constexpr const char *START_PAGE_KEYS[] = {"last", "recent", "all", "favorites"};
+constexpr const char *START_PAGE_NAMES[] = {"Last used", "Recent", "All games", "Favorites"};
 constexpr const char *THEME_NAMES[] = {"PPSSPP 2.0", "PPSSPP 1.x", "Classic"};
 
 // launcher.ini stores the first three.
@@ -882,6 +885,7 @@ private:
 	std::string progress_;
 	std::unique_ptr<SwitchUpdateTask> updateTask_;
 	bool updateAtBoot_ = true;
+	int startPage_ = 0;
 	bool updateAvailable_ = false;
 	bool showRegions_ = true;
 	std::array<SDL_FRect, TAB_COUNT> tabRects_{};
@@ -1966,6 +1970,13 @@ bool Launcher::Init() {
 	appearance_->Get("GridColumns", &columns_);
 	appearance_->Get("GridRows", &rows_);
 	appearance_->Get("View", &view_);
+	std::string startPage;
+	appearance_->Get("StartPage", &startPage);
+	const auto startKey = std::find(std::begin(START_PAGE_KEYS), std::end(START_PAGE_KEYS), startPage);
+	startPage_ = startKey != std::end(START_PAGE_KEYS) ? (int)(startKey - std::begin(START_PAGE_KEYS)) : 0;
+	if (startPage_) {
+		view_ = startPage_ - 1;
+	}
 	columns_ = std::clamp(columns_, 2, 6);
 	rows_ = std::clamp(rows_, 1, 4);
 	view_ = std::clamp(view_, (int)VIEW_RECENT, (int)VIEW_FAVORITES);
@@ -2110,6 +2121,7 @@ void Launcher::SaveAppearance() {
 	appearance_->Set("GridColumns", columns_);
 	appearance_->Set("GridRows", rows_);
 	appearance_->Set("View", view_ == VIEW_STORE ? (int)VIEW_ALL : view_);
+	appearance_->Set("StartPage", START_PAGE_KEYS[startPage_]);
 	Section *favorites = ini_.GetOrCreateSection("Favorites");
 	favorites->Clear();
 	for (const std::string &key : favorites_) {
@@ -3037,6 +3049,19 @@ void Launcher::LoadLibrary() {
 	std::set<std::string> recent;
 	recentKeys_.erase(std::remove_if(recentKeys_.begin(), recentKeys_.end(), [&](const auto &key) { return !recent.insert(key).second; }),
 					  recentKeys_.end());
+	// Without a selection yet, the library opens on the game played last: the first of the Recent tab.
+	const auto recentPaths = g_recentFiles.GetRecentFiles();
+	if (previous.empty() && !recentKeys_.empty()) {
+		previous = recentKeys_.front();
+	} else if (previous.empty() && !recentPaths.empty()) {
+		const std::string identity = StableGameIdentity(Path(recentPaths.front()));
+		for (const Entry &game : games_) {
+			if (game.identity == identity) {
+				previous = game.key;
+				break;
+			}
+		}
+	}
 	FilterLibrary();
 	for (size_t i = 0; i < visible_.size(); ++i) {
 		if (games_[visible_[i]].key == previous) {
@@ -5437,6 +5462,21 @@ void Launcher::Appearance() {
 						  theme_ = (Theme)next;
 					  }
 				  }},
+				 {"Start page", Stepped(START_PAGE_NAMES[startPage_]),
+				  [&](int d) {
+					  constexpr int count = (int)std::size(START_PAGE_NAMES);
+					  int next = (startPage_ + d + count) % count;
+					  if (!d) {
+						  std::vector<std::string> choices;
+						  for (const char *name : START_PAGE_NAMES) {
+							  choices.emplace_back(Tr(name));
+						  }
+						  next = Choose("Start page", choices, startPage_);
+					  }
+					  if (next >= 0) {
+						  startPage_ = next;
+					  }
+				  }},
 				 {"Grid columns", Stepped(StringFromInt(columns_)), [&](int d) { gridSize("Grid columns", &columns_, 2, 6, d); }},
 				 {"Grid rows", Stepped(StringFromInt(rows_)), [&](int d) { gridSize("Grid rows", &rows_, 1, 4, d); }},
 				 {"Show game titles", Toggle{titles_}, [&](int) { titles_ = !titles_; }},
@@ -5448,7 +5488,7 @@ void Launcher::Appearance() {
 				 {"SteamGridDB API key", g_Config.sSteamGridDBAPIKey.empty() ? "Not set" : "Configured",
 				  [&](int) { Prompt("SteamGridDB API key", &g_Config.sSteamGridDBAPIKey, true); }},
 			 };
-			 rows[4].group = true;
+			 rows[5].group = true;
 #if defined(__SWITCH2__)
 			 rows.push_back({"Joy-Con mouse", Toggle{joyConMouseEnabled_},
 							 [&](int) {
