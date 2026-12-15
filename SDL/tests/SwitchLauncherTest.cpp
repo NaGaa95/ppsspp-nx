@@ -136,20 +136,21 @@ int main() {
 	assert(stick.Next(1001, true) == 1);
 	stick.Reset();
 	stick.Axis(false, 32767);
+	const int delay = (int)NAV_REPEAT_DELAY_MS, repeat = delay + (int)NAV_REPEAT_INTERVAL_MS;
 	assert(stick.Next(0, false) == 2);
-	assert(stick.Next(399, false) == 0);
-	assert(stick.Next(400, false) == 2);
-	for (int now = 401; now < 570; ++now) {
+	assert(stick.Next(delay - 1, false) == 0);
+	assert(stick.Next(delay, false) == 2);
+	for (int now = delay + 1; now < repeat; ++now) {
 		stick.Axis(false, now & 1 ? 30000 : 26000);
 		assert(stick.Next(now, false) == 0);
 	}
-	assert(stick.Next(570, false) == 2);
+	assert(stick.Next(repeat, false) == 2);
 	stick.Axis(false, 15000);
-	assert(stick.Next(571, false) == 0);
+	assert(stick.Next(repeat + 1, false) == 0);
 	stick.Axis(false, 0);
-	assert(stick.Next(572, false) == 0);
+	assert(stick.Next(repeat + 2, false) == 0);
 	stick.Axis(false, -32768);
-	assert(stick.Next(573, false) == -2);
+	assert(stick.Next(repeat + 3, false) == -2);
 	assert(SwitchUI::StatusColor(true) == 0xff78dc78);
 	assert(SwitchUI::StatusColor(false) == 0xff737deb);
 	assert(!TriggerPressed(31000, trigger));

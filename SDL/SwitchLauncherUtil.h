@@ -154,6 +154,9 @@ inline bool TriggerPressed(int value, bool &previous) {
 	return rising;
 }
 
+// A held direction moves once, again after the delay, then at every interval (ms).
+constexpr uint64_t NAV_REPEAT_DELAY_MS = 300, NAV_REPEAT_INTERVAL_MS = 120;
+
 // A fixed repeat rate with hysteresis; axis event frequency never changes it.
 class StickNavigation {
 public:
@@ -167,11 +170,11 @@ public:
 		const int direction = std::abs(value) > threshold ? candidate : 0;
 		if (direction != direction_) {
 			direction_ = direction;
-			next_ = now + 400;
+			next_ = now + NAV_REPEAT_DELAY_MS;
 			return direction;
 		}
 		if (direction && now >= next_) {
-			next_ = now + 170;
+			next_ = now + NAV_REPEAT_INTERVAL_MS;
 			return direction;
 		}
 		return 0;

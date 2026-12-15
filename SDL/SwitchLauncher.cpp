@@ -3775,7 +3775,7 @@ bool Launcher::Poll(SDL_Event *event, bool horizontalStick) {
 			event->type = SDL_EVENT_KEY_DOWN;
 			event->key.key = repeatKey_;
 			event->key.repeat = true;
-			repeatAt_ = SDL_GetTicks() + 170;
+			repeatAt_ = SDL_GetTicks() + NAV_REPEAT_INTERVAL_MS;
 			return true;
 		}
 		return stickEvent();
@@ -3812,7 +3812,7 @@ bool Launcher::Poll(SDL_Event *event, bool horizontalStick) {
 		if (event->gbutton.button >= SDL_GAMEPAD_BUTTON_DPAD_UP && event->gbutton.button <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
 			repeatKey_ = keys[event->gbutton.button - SDL_GAMEPAD_BUTTON_DPAD_UP];
 			repeatDirection_ = 1;
-			repeatAt_ = SDL_GetTicks() + 400;
+			repeatAt_ = SDL_GetTicks() + NAV_REPEAT_DELAY_MS;
 		}
 	} else if (event->type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
 		repeatDirection_ = 0;
