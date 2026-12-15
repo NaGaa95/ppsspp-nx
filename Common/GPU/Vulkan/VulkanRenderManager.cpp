@@ -1494,29 +1494,7 @@ bool VulkanRenderManager::CopyFramebufferToMemory(VKRFramebuffer *src, VkImageAs
 		return false;
 	}
 
-	for (int i = (int)steps_.size() - 1; i >= 0; i--) {
-		if (steps_[i]->stepType == VKRStepType::RENDER && steps_[i]->render.framebuffer == src) {
-			steps_[i]->render.numReads++;
-			break;
-		}
-	}
-
-	EndCurRenderStep();
-
-	VKRStep *step = new VKRStep{ VKRStepType::READBACK };
-	step->readback.aspectMask = aspectBits;
-	step->readback.src = src;
-	step->readback.srcRect.offset = { x, y };
-	step->readback.srcRect.extent = { (uint32_t)w, (uint32_t)h };
-	step->readback.delayed = mode == Draw::ReadbackMode::OLD_DATA_OK;
-	step->dependencies.insert(src);
-	step->tag = tag;
-	steps_.push_back(step);
-
-	if (mode == Draw::ReadbackMode::BLOCK) {
-		FlushSync();
-	}
-
+	// Work out the format first: a backbuffer we can't read must fail before the render pass is ended.
 	Draw::DataFormat srcFormat = Draw::DataFormat::UNDEFINED;
 	if (aspectBits & VK_IMAGE_ASPECT_COLOR_BIT) {
 		if (src) {
@@ -1551,6 +1529,29 @@ bool VulkanRenderManager::CopyFramebufferToMemory(VKRFramebuffer *src, VkImageAs
 		}
 	} else {
 		_assert_(false);
+	}
+
+	for (int i = (int)steps_.size() - 1; i >= 0; i--) {
+		if (steps_[i]->stepType == VKRStepType::RENDER && steps_[i]->render.framebuffer == src) {
+			steps_[i]->render.numReads++;
+			break;
+		}
+	}
+
+	EndCurRenderStep();
+
+	VKRStep *step = new VKRStep{ VKRStepType::READBACK };
+	step->readback.aspectMask = aspectBits;
+	step->readback.src = src;
+	step->readback.srcRect.offset = { x, y };
+	step->readback.srcRect.extent = { (uint32_t)w, (uint32_t)h };
+	step->readback.delayed = mode == Draw::ReadbackMode::OLD_DATA_OK;
+	step->dependencies.insert(src);
+	step->tag = tag;
+	steps_.push_back(step);
+
+	if (mode == Draw::ReadbackMode::BLOCK) {
+		FlushSync();
 	}
 
 	// Need to call this after FlushSync so the pixels are guaranteed to be ready in CPU-accessible VRAM.
@@ -2007,11 +2008,12 @@ void VulkanRenderManager::Run(VKRRenderThreadTask &task) {
 				outOfDateFrames_ = 0;
 			}
 		} else {
-			// We only get here if vkAcquireNextImage returned VK_ERROR_OUT_OF_DATE.
-			if (vulkan_->HasRealSwapchain()) {
+			// We only get here if vkAcquireNextImage returned VK_ERROR_OUT_OF_DATE, or timed out.
+			if (vulkan_->HasRealSwapchain() && !frameData.acquireTimedOut) {
 				outOfDateFrames_++;
 			}
 			frameData.skipSwap = false;
+			frameData.acquireTimedOut = false;
 		}
 		// Even when the main swapchain skipped this frame.
 		frameData.PresentExtraSwapchains(vulkan_);

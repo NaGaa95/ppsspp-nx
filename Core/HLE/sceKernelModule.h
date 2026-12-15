@@ -231,6 +231,13 @@ KernelObject *__KernelModuleObject();
 void __KernelModuleDoState(PointerWrap &p);
 // The code of the loaded modules, as (address, size).
 std::vector<std::pair<u32, u32>> __KernelModuleCodeRanges();
+struct LoadedModuleCode {
+	std::string name;
+	u32 address;
+	u32 size;
+};
+// The code of each loaded module, by address. Modules we HLE have none and aren't listed.
+std::vector<LoadedModuleCode> __KernelLoadedModuleCode();
 // For the next savestate load: code it leaves as it was, as (address, size). Its functions aren't
 // hashed again.
 void __KernelModuleSetUnchangedCodeOnLoad(std::vector<std::pair<u32, u32>> unchanged);
@@ -273,7 +280,7 @@ void __KernelReturnFromModuleFunc(MIPSState *mips);
 // firmware modules we inject before the game loads - taking the bottom pushes the game's own ELF
 // up, which shifts every address in it and invalidates cheats and achievements, and outright
 // fails for a game like Tekken 6 whose EBOOT must load at a fixed low address.
-SceUID KernelLoadModule(const std::string &filename, std::string *error_string, bool fromTop = false);
+SceUID KernelLoadModule(const std::string &filename, std::string *error_string, bool fromTop = false, u32 loadAddress = 0);
 
 // Whether a real (non-HLE-stub) module calling itself this is loaded. Lets a caller tell whether a
 // library is already provided before bringing in another copy of it.

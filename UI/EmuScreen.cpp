@@ -357,6 +357,11 @@ void EmuScreen::ProcessGameBoot(const Path &filename) {
 		g_OSD.Show(OSDType::MESSAGE_WARNING, "Hardware transform is disabled (developer)");
 	}
 
+	if (!g_Config.bFastMemory) {
+		// Only developers should ever see this.
+		g_OSD.Show(OSDType::MESSAGE_WARNING, "Fast memory is disabled (developer)");
+	}
+
 	if (g_Config.bTiltInputEnabled && g_Config.iTiltInputType != 0 && System_GetPropertyBool(SYSPROP_HAS_ACCELEROMETER)) {
 		auto co = GetI18NCategory(I18NCat::CONTROLS);
 		auto di = GetI18NCategory(I18NCat::DIALOG);
@@ -546,6 +551,13 @@ void EmuScreen::bootComplete() {
 		// Stereo rendering is experimental, so let's notify the user it's being used.
 		// Carefully reuse translations for this rare warning.
 		g_OSD.Show(OSDType::MESSAGE_WARNING, std::string(gr->T("Stereo rendering")) + ": " + std::string(di->T("Enabled")));
+	}
+
+	if (g_Config.b3DCameraHacks && System_GetPropertyInt(SYSPROP_DEVICE_TYPE) != DEVICE_TYPE_VR) {
+		// They change how games look, so say they're on.
+		auto gr = GetI18NCategory(I18NCat::GRAPHICS);
+		auto di = GetI18NCategory(I18NCat::DIALOG);
+		g_OSD.Show(OSDType::MESSAGE_WARNING, std::string(gr->T("3D camera hacks")) + ": " + std::string(di->T("Enabled")));
 	}
 
 	saveStateSlot_ = SaveState::GetCurrentSlot();
@@ -1934,7 +1946,8 @@ ScreenRenderFlags EmuScreen::PreRender(ScreenRenderMode mode) {
 	}
 
 	using namespace Draw;
-	skipBufferEffects_ = g_Config.bSkipBufferEffects;
+	// The software renderer always renders buffered (see System.cpp), so it can't run inside the backbuffer pass.
+	skipBufferEffects_ = g_Config.bSkipBufferEffects && !g_Config.bSoftwareRendering;
 	UpdateGameOutput();
 	if (!skipBufferEffects_ && PSP_IsInited()) {
 		if (ShouldRunEmulation(mode)) {

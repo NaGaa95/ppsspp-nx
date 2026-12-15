@@ -439,6 +439,7 @@ public:
 	float fRemoteScrollPosition;
 	bool bReportAccurateFreeStorageSpace;
 	int iBloomHack; //0 = off, 1 = safe, 2 = balanced, 3 = aggressive
+	bool b3DCameraHacks;  // Turns on the four below, and the camera offsets. Not on VR.
 	float fFieldOfViewPercentage;
 	float fProjectionAspectRatio;  // Relative to 480:272.
 	int iSkipGPUReadbackMode;  // 0 = off, 1 = skip, 2 = to texture
@@ -670,6 +671,7 @@ public:
 	bool bEncryptSave;
 	// /CONFIG/SYSTEM/umd_autoboot: whether the VSH starts an inserted disc by itself.
 	bool bVshUmdAutoboot;
+	int iXmbDiscImageSource;  // XmbDiscImageSource
 	// /CONFIG/SYSTEM/XMB (language and button_assign are iLanguage and iButtonPreference).
 	int iXmbThemeType;
 	int iXmbThemeColorMode;
@@ -746,6 +748,7 @@ public:
 	bool bManualForceVR;
 	bool bPassthrough;
 	bool bRescaleHUD;
+	float fVRFieldOfViewPercentage;
 	float fCameraDistance;
 	float fCameraHeight;
 	float fCameraSide;
