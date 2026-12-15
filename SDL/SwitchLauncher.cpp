@@ -352,12 +352,12 @@ enum class Theme {
 };
 // In launcher.ini.
 constexpr const char *THEME_KEYS[] = {"waves", "symbols", "classic"};
-// The tab the library opens on. After the first, the views in LibraryView order.
-constexpr const char *START_PAGE_KEYS[] = {"last", "recent", "all", "favorites"};
-constexpr const char *START_PAGE_NAMES[] = {"Last used", "Recent", "All games", "Favorites"};
+// The tab the library opens on, in LibraryView order.
+constexpr const char *START_PAGE_KEYS[] = {"recent", "all", "favorites"};
+constexpr const char *START_PAGE_NAMES[] = {"Recent", "All games", "Favorites"};
 constexpr const char *THEME_NAMES[] = {"PPSSPP 2.0", "PPSSPP 1.x", "Classic"};
 
-// launcher.ini stores the first three.
+// The start page is one of the first three.
 enum LibraryView {
 	VIEW_RECENT,
 	VIEW_ALL,
@@ -1971,17 +1971,13 @@ bool Launcher::Init() {
 	appearance_->Get("ShowBadges", &badges_);
 	appearance_->Get("GridColumns", &columns_);
 	appearance_->Get("GridRows", &rows_);
-	appearance_->Get("View", &view_);
 	std::string startPage;
 	appearance_->Get("StartPage", &startPage);
 	const auto startKey = std::find(std::begin(START_PAGE_KEYS), std::end(START_PAGE_KEYS), startPage);
 	startPage_ = startKey != std::end(START_PAGE_KEYS) ? (int)(startKey - std::begin(START_PAGE_KEYS)) : 0;
-	if (startPage_) {
-		view_ = startPage_ - 1;
-	}
+	view_ = startPage_;
 	columns_ = std::clamp(columns_, 2, 6);
 	rows_ = std::clamp(rows_, 1, 4);
-	view_ = std::clamp(view_, (int)VIEW_RECENT, (int)VIEW_FAVORITES);
 	for (auto &[key, value] : ini_.GetOrCreateSection("Favorites")->ToMap()) {
 		if (value == "True") {
 			favorites_.insert(key);
@@ -2122,7 +2118,6 @@ void Launcher::SaveAppearance() {
 	appearance_->Set("ShowBadges", badges_);
 	appearance_->Set("GridColumns", columns_);
 	appearance_->Set("GridRows", rows_);
-	appearance_->Set("View", view_ == VIEW_STORE ? (int)VIEW_ALL : view_);
 	appearance_->Set("StartPage", START_PAGE_KEYS[startPage_]);
 	Section *favorites = ini_.GetOrCreateSection("Favorites");
 	favorites->Clear();
