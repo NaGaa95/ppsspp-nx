@@ -298,6 +298,10 @@ void DisplayLayoutScreen::CreateViews() {
 	rightColumn->SetBG(backgroundWithAlpha);
 #endif
 
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+	// The shaders come before the filter and overlay, which are rarely changed.
+	ChoiceGroup *shaderGroup = nullptr;
+#endif
 	if (!IsVREnabled()) {
 		ChoiceGroup *scaleGroup = rightColumn->Add(new ChoiceGroup());
 
@@ -368,6 +372,9 @@ void DisplayLayoutScreen::CreateViews() {
 		pspRotationGroup->Add(new CheckBox(&config.bRotateControlsWithScreen, gr->T("Rotate controls")))->SetEnabledFunc([&config]() -> bool {
 			return (!g_Config.bSkipBufferEffects || g_Config.bSoftwareRendering) && config.iInternalScreenRotation != 1;
 		});
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+		shaderGroup = rightColumn->Add(new ChoiceGroup(gr->T("Postprocessing shaders")));
+#endif
 
 		const auto reset = [this, &config, portrait, di](UI::EventParams &) {
 			ConfirmAction(screenManager(), di->T("Reset"), [this, &config, portrait] {
@@ -495,7 +502,7 @@ void DisplayLayoutScreen::CreateViews() {
 	};
 
 #if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
-	LinearLayout *shaderColumn = leftColumn->Add(new ChoiceGroup(gr->T("Postprocessing shaders")));
+	LinearLayout *shaderColumn = shaderGroup ? shaderGroup : leftColumn->Add(new ChoiceGroup(gr->T("Postprocessing shaders")));
 #else
 	LinearLayout *shaderColumn = leftColumn;
 	shaderColumn->Add(new ItemHeader(gr->T("Postprocessing shaders")));
