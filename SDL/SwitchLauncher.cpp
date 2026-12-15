@@ -456,7 +456,7 @@ struct Row {
 		stepped = true;
 	}
 	bool OpensPage() const { return value == ">" || value == "+"; }
-	bool HasInfo() const { return !description.empty() || !OpensPage(); }
+	bool HasInfo() const { return !button && (!description.empty() || !OpensPage()); }
 	std::string label;
 	std::string value;
 	std::function<void(int)> change;
@@ -470,6 +470,8 @@ struct Row {
 	// The first of a new group of rows.
 	bool group = false;
 	const char *icon = nullptr;
+	// Drawn as a wide button below the other rows, with its value under it. Only the last row can be one.
+	bool button = false;
 };
 
 // The reset action of a row. A setting that already has its default value has none.
@@ -3857,6 +3859,10 @@ int Launcher::Rows(UiText rawtitle, const std::function<std::vector<Row>()> &bui
 	int selection = initial >= 0 ? initial : rowSelections_[title];
 	std::vector<Row> rows;
 	std::vector<float> tops;
+	// The rows in the panel: all but a button row.
+	int listCount = 0;
+	SDL_FRect button{};
+	constexpr float buttonHeight = 58, statusHeight = 34;
 	float contentHeight = 0, scroll = -1, scrollTarget = 0;
 	uint64_t refreshAt = 0;
 	float touchStart = 0, touchScroll = 0;
@@ -3882,15 +3888,23 @@ int Launcher::Rows(UiText rawtitle, const std::function<std::vector<Row>()> &bui
 	auto startsGroup = [&](int i) { return i == 0 || i == page.sectionStart || rows[i].group; };
 	auto heading = [&](int i) { return i == 0 ? page.firstSection : i == page.sectionStart ? page.secondSection : std::string_view(); };
 	auto layout = [&] {
+		listCount = (int)rows.size() - (!rows.empty() && rows.back().button ? 1 : 0);
 		tops.resize(rows.size());
 		float y = inset;
-		for (int i = 0; i < (int)rows.size(); ++i) {
+		for (int i = 0; i < listCount; ++i) {
 			y += (i && startsGroup(i) ? groupGap : 0) + (heading(i).empty() ? 0 : headingHeight);
 			tops[i] = y;
 			y += rowHeight;
 		}
 		contentHeight = y + inset;
-		panel.h = rail ? PANEL_HEIGHT : std::min(PANEL_HEIGHT, contentHeight);
+		if (listCount == (int)rows.size()) {
+			panel.h = rail ? PANEL_HEIGHT : std::min(PANEL_HEIGHT, contentHeight);
+			return;
+		}
+		// The panel hugs its rows, and the button is right below it.
+		panel.h = std::min(PANEL_HEIGHT - buttonHeight - statusHeight - 20, contentHeight);
+		const float width = std::min(500.f, panel.w - 40);
+		button = {panel.x + (panel.w - width) / 2, panel.y + panel.h + 20, width, buttonHeight};
 	};
 	auto rowY = [&](int i) { return panel.y + tops[i] - scroll; };
 	// The value of a row that left and right change, between its arrows.
@@ -3900,7 +3914,7 @@ int Launcher::Rows(UiText rawtitle, const std::function<std::vector<Row>()> &bui
 	};
 	auto updateScroll = [&] {
 		const float last = std::max(0.f, contentHeight - panel.h);
-		if (follow) {
+		if (follow && selection < listCount) {
 			const float above = startsGroup(selection) ? headingHeight + inset : rowHeight * .7f;
 			const float below = rowHeight + (selection + 1 == (int)rows.size() ? inset : rowHeight * .7f);
 			scrollTarget = std::clamp(scrollTarget, tops[selection] + below - panel.h, tops[selection] - above);
@@ -3931,11 +3945,20 @@ int Launcher::Rows(UiText rawtitle, const std::function<std::vector<Row>()> &bui
 			}
 		}
 		Round(panel.x, panel.y, panel.w, panel.h, 22, TILE);
-		const Clip clip(renderer_, {panel.x, panel.y + 4, panel.w, panel.h - 8});
 		const bool focused = !rail || rail->focus == Rail::PAGE;
-		for (int begin = 0; begin < (int)rows.size();) {
+		if (listCount < (int)rows.size()) {
+			const bool selected = focused && selection == listCount;
+			Round(button.x, button.y, button.w, button.h, 14, selected ? INK : TILE);
+			if (!selected) {
+				Round(button.x, button.y, button.w, button.h, 14, {255, 255, 255, 12});
+			}
+			Line(button, rows[listCount].label, textSize, selected ? ON_INK : INK, 0, selected);
+			Line({panel.x, button.y + buttonHeight + 6, panel.w, statusHeight - 6}, rows[listCount].value, 17, selected ? INK : SOFT, 0);
+		}
+		const Clip clip(renderer_, {panel.x, panel.y + 4, panel.w, panel.h - 8});
+		for (int begin = 0; begin < listCount;) {
 			int end = begin + 1;
-			while (end < (int)rows.size() && !startsGroup(end)) {
+			while (end < listCount && !startsGroup(end)) {
 				++end;
 			}
 			const float titleHeight = heading(begin).empty() ? 0 : headingHeight;
@@ -3945,7 +3968,7 @@ int Launcher::Rows(UiText rawtitle, const std::function<std::vector<Row>()> &bui
 			}
 			begin = end;
 		}
-		for (int i = 0; i < (int)rows.size(); ++i) {
+		for (int i = 0; i < listCount; ++i) {
 			const Row &row = rows[i];
 			const float y = rowY(i), middle = y + rowHeight / 2;
 			if (y + rowHeight < panel.y || y > panel.y + panel.h) {
@@ -4078,10 +4101,10 @@ int Launcher::Rows(UiText rawtitle, const std::function<std::vector<Row>()> &bui
 				follow = false;
 				scrollTarget = std::clamp(touchScroll + touchStart - event.tfinger.y, 0.f, std::max(0.f, contentHeight - panel.h));
 				scroll = scrollTarget;
-				while (selection + 1 < count && rowY(selection) < panel.y) {
+				while (selection + 1 < listCount && rowY(selection) < panel.y) {
 					++selection;
 				}
-				while (selection > 0 && rowY(selection) + rowHeight > panel.y + panel.h) {
+				while (selection > 0 && selection < listCount && rowY(selection) + rowHeight > panel.y + panel.h) {
 					--selection;
 				}
 			}
@@ -4106,7 +4129,14 @@ int Launcher::Rows(UiText rawtitle, const std::function<std::vector<Row>()> &bui
 					}
 					continue;
 				}
-				for (int hit = 0; hit < count && point.x >= listX && point.x < listX + listWidth; ++hit) {
+				if (listCount < count && SDL_PointInRectFloat(&point, &button)) {
+					selection = listCount;
+					activate = true;
+					if (rail) {
+						rail->focus = Rail::PAGE;
+					}
+				}
+				for (int hit = 0; hit < listCount && !activate && point.x >= listX && point.x < listX + listWidth; ++hit) {
 					if (point.y < std::max(panel.y, rowY(hit)) || point.y >= rowY(hit) + rowHeight) {
 						continue;
 					}
@@ -4122,7 +4152,7 @@ int Launcher::Rows(UiText rawtitle, const std::function<std::vector<Row>()> &bui
 					break;
 				}
 			}
-			const SDL_FRect anchor{listX, rowY(selection), listWidth, rowHeight};
+			const SDL_FRect anchor = selection < listCount ? SDL_FRect{listX, rowY(selection), listWidth, rowHeight} : button;
 			if (page.input) {
 				dropdown_ = &anchor;
 				const bool handled = page.input(selection, event);
@@ -5485,8 +5515,6 @@ void Launcher::Appearance() {
 				 {"Animations", Toggle{animations_}, [&](int) { animations_ = !animations_; }},
 				 {"Game preview music", Toggle{playGamePreview_}, [&](int) { playGamePreview_ = !playGamePreview_; }},
 				 {"Check updates at boot", Toggle{updateAtBoot_}, [&](int) { updateAtBoot_ = !updateAtBoot_; }},
-				 {"SteamGridDB API key", g_Config.sSteamGridDBAPIKey.empty() ? "Not set" : "Configured",
-				  [&](int) { Prompt("SteamGridDB API key", &g_Config.sSteamGridDBAPIKey, true); }},
 			 };
 			 rows[5].group = true;
 #if defined(__SWITCH2__)
@@ -5503,8 +5531,13 @@ void Launcher::Appearance() {
 							 std::string(Tr("Lets a Joy-Con set down on a surface move a cursor in the launcher (Switch 2). Turn it "
 											"off to keep the Joy-Con's shoulder buttons for the launcher only."))});
 #endif
-			 rows.push_back({"Check for updates", updateAvailable_ ? "Update available" : ">", [&](int) { Updates(); }});
-			 rows.back().group = true;
+			 rows.push_back({"SteamGridDB API key", g_Config.sSteamGridDBAPIKey.empty() ? "Not set" : "Configured",
+							 [&](int) { Prompt("SteamGridDB API key", &g_Config.sSteamGridDBAPIKey, true); }});
+			 rows.push_back({"Check for updates",
+							 updateAvailable_ ? std::string(Tr("Update available"))
+											  : std::string(Tr("Installed")) + " " + PPSSPP_SWITCH_RELEASE_VERSION,
+							 [&](int) { Updates(); }});
+			 rows.back().button = true;
 			 return rows;
 		 });
 }
