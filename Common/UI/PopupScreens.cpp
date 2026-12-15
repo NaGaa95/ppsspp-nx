@@ -340,12 +340,18 @@ void AbstractContextMenuScreen::PositionBox(AnchorLayoutParams *ap, const Bounds
 		ap->left = source.x - content.x;
 		ap->right = NONE;
 	}
-	ap->top = source.y2() - content.y + 12.0f;
-	ap->bottom = NONE;
+	// From the lower half, the menu opens upwards, where there's more room.
+	if (source.centerY() > content.centerY()) {
+		ap->top = NONE;
+		ap->bottom = content.y2() - source.y + 12.0f;
+	} else {
+		ap->top = source.y2() - content.y + 12.0f;
+		ap->bottom = NONE;
+	}
 }
 
 UI::ViewGroup *AbstractContextMenuScreen::AddScrollingContents(UI::ViewGroup *parent) {
-	// The weight lets the scroll view shrink to the space left below the top of the menu.
+	// The weight lets the scroll view shrink to the space the menu has above or below its button.
 	ScrollView *scroll = parent->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
 	scroll->SetShadows(false);
 	LinearLayout *contents = scroll->Add(new LinearLayout(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
