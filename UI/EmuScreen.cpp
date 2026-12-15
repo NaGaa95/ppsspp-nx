@@ -444,10 +444,11 @@ void EmuScreen::ProcessGameBoot(const Path &filename) {
 	_dbg_assert_(loadingViewVisible_);
 	_dbg_assert_(loadingViewColor_);
 
-	if (loadingViewColor_)
-		loadingViewColor_->Divert(0xFFFFFFFF, 0.75f);
-	if (loadingViewVisible_)
-		loadingViewVisible_->Divert(UI::V_VISIBLE, 0.75f);
+	if (gameBoot_ && gameBoot_->IsPlaying()) {
+		loadingAfterIntro_ = true;
+	} else {
+		showLoadingView();
+	}
 
 	screenManager()->getDrawContext()->ResetStats();
 
@@ -1555,6 +1556,13 @@ void EmuScreen::CreateViews() {
 	loadingBG->SetVisibility(V_INVISIBLE);
 }
 
+void EmuScreen::showLoadingView() {
+	if (loadingViewColor_)
+		loadingViewColor_->Divert(0xFFFFFFFF, 0.75f);
+	if (loadingViewVisible_)
+		loadingViewVisible_->Divert(UI::V_VISIBLE, 0.75f);
+}
+
 void EmuScreen::deviceLost() {
 	// A boot in progress only creates the GPU from PSP_InitUpdate, which doesn't run while the device is lost.
 	UIScreen::deviceLost();
@@ -1633,6 +1641,13 @@ void EmuScreen::update() {
 
 	if (gameBoot_) {
 		gameBoot_->Update();
+	}
+	if (loadingAfterIntro_ && !(gameBoot_ && gameBoot_->IsPlaying())) {
+		loadingAfterIntro_ = false;
+		// Only if the game is still loading.
+		if (bootPending_) {
+			showLoadingView();
+		}
 	}
 
 	// The HOME button's quit screen.

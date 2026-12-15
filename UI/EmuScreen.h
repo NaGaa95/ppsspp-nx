@@ -100,6 +100,8 @@ private:
 	void ProcessGameBoot(const Path &filename);
 	bool bootAllowStorage(const Path &filename);
 	void bootComplete();
+	// Fades in the game's PIC1 and the spinner while it loads.
+	void showLoadingView();
 	bool hasVisibleUI();
 	void renderUI();
 
@@ -198,6 +200,8 @@ private:
 	std::unique_ptr<ImposeHomeScreen> imposeHome_;
 	// The PSP's game start intro, while a game boots (see GameBootAnimation).
 	std::unique_ptr<GameBootAnimation> gameBoot_;
+	// The loading screen, with the game's PIC1, waits for the intro instead of covering it.
+	bool loadingAfterIntro_ = false;
 };
 
 // For taking screenshots of a game from the command line. NativeInit() fills in the options.
