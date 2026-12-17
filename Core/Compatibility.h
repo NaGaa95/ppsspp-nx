@@ -80,6 +80,7 @@ struct CompatFlags {
 	bool GoWFramerateHack60;
 	bool FramerateHack30;
 	bool LimitFrameRateTo30;
+	bool LimitFrameRateTo30InAdhoc;
 	bool HideISOFiles;
 	bool ForceSoftwareRenderer;
 	bool DarkStalkersPresentHack;
@@ -153,7 +154,6 @@ struct CompatFlags {
 };
 
 struct VRCompat {
-	bool ForceMono;
 	bool ForceFlatScreen;
 	bool IdentityViewHack;
 	int MirroringVariant;

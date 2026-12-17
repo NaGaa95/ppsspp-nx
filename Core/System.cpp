@@ -1167,6 +1167,7 @@ void PSP_RunLoopWhileState() {
 }
 
 void PSP_RunLoopFor(int cycles) {
+	__DisplayStartHostFrame();
 	Core_RunLoopUntil(CoreTiming::GetTicks(currentMIPS) + cycles);
 }
 

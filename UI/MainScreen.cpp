@@ -365,7 +365,7 @@ public:
 		const float logoX = bounds_.x + iconImg->w + 8;
 		const float logoY = bounds_.y + 4;
 
-		if (bounds_.w < iconImg->w + logoImg->w + 36) {
+		if (!logoImg || bounds_.w < iconImg->w + logoImg->w + 36) {
 			if (System_GetPropertyBool(SYSPROP_APPLET_MODE)) {
 				dc.Flush();
 				dc.DrawText(*GetTextStyle(dc, TextSize::Tiny), "Applet mode", logoX, logoY, 0xFF3030FF);
@@ -403,8 +403,8 @@ public:
 
 	void GetContentDimensions(const UIContext &dc, float &w, float &h) const override {
 		const AtlasImage *iconImg = dc.Draw()->GetAtlas()->getImage(GetIconID());
-		w = iconImg->w;
-		h = iconImg->h;
+		w = iconImg ? iconImg->w : 0.0f;
+		h = iconImg ? iconImg->h : 0.0f;
 	}
 
 	bool Touch(const TouchInput &touch) override {

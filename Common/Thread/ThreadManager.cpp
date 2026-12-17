@@ -10,6 +10,7 @@
 #include <vector>
 #include <atomic>
 #include <chrono>
+#include <system_error>
 
 #include "Common/Log.h"
 #include "Common/Thread/ThreadUtil.h"
@@ -360,15 +361,21 @@ void ThreadManager::EnqueueTask(Task *task) {
 		}, task);
 		std::lock_guard<std::mutex> lock(global_->dedicated_mutex);
 		global_->dedicated_threads.push_back(std::move(dedicated));
-#else
-		std::thread th([=](Task *task) {
-			SetCurrentThreadName("DedicatedThreadTask");
-			task->Run();
-			task->Release();
-		}, task);
-		th.detach();
-#endif
 		return;
+#else
+		try {
+			std::thread th([=](Task *task) {
+				SetCurrentThreadName("DedicatedThreadTask");
+				task->Run();
+				task->Release();
+			}, task);
+			th.detach();
+			return;
+		} catch (const std::system_error &e) {
+			// Out of threads or address space (seen on 32-bit). Fall back to the IO blocking threads.
+			WARN_LOG(Log::System, "Couldn't start a dedicated thread (%s), queuing the task instead", e.what());
+		}
+#endif
 	}
 #endif
 
