@@ -92,6 +92,7 @@ struct CmdBuf {
 } // namespace dk
 struct Device {
 	int device = 1;
+	uint64_t nextImage = 1;
 	Queue queue;
 	dk::UniqueMemBlock Allocate(unsigned, unsigned, const char *) {
 		++allocations;
@@ -106,11 +107,23 @@ struct Device {
 };
 std::shared_ptr<Device> device = std::make_shared<Device>();
 struct Image {
+	std::shared_ptr<Device> owner;
 	DkImage image;
+	DkImageView view{};
+	uint64_t identity = 0;
 	int width = 1280, height = 720;
 	dk::UniqueMemBlock memory;
-	Image(unsigned id) : image{id}, memory(device->Allocate(1, 0, "image")) {}
-	~Image() { device->Retire(std::move(memory)); }
+	Image() = default;
+	Image(unsigned id) : owner(device), image{id}, memory(device->Allocate(1, 0, "image")) {}
+	~Image() {
+		if (owner) {
+			owner->Retire(std::move(memory));
+		}
+	}
+	template <class T> void Dimensions(const T &desc) {
+		width = desc.width;
+		height = desc.height;
+	}
 	int Width() const { return width; }
 	int Height() const { return height; }
 };
@@ -138,6 +151,7 @@ struct Services {
 };
 bool failRuntime = false, failInitialization = false, failPreparation = false;
 struct FrameGenerator {
+	DkImage input{800};
 	DkImage output{900};
 	unsigned frames = 0;
 	dk::UniqueMemBlock memory = device->Allocate(1, 0, "generator");
@@ -151,6 +165,7 @@ struct FrameGenerator {
 		return ++frames > 2 && !failRuntime;
 	}
 	bool Failed() const { return failRuntime; }
+	const DkImage *InputImage() const { return &input; }
 	const DkImage *GeneratedImage() const { return &output; }
 };
 std::unique_ptr<FrameGenerator> CreateFrameGenerator(Services, Config, const std::string &directory, unsigned width, unsigned height) {
@@ -194,6 +209,7 @@ struct Context {
 	std::shared_ptr<Device> device_ = device;
 	std::array<Ref<Image>, 3> backbuffers_;
 	Ref<Image> generatedDisplay_;
+	const DkImage *generatedInput_ = nullptr;
 	Image window{50};
 	Image *primarySwapchain_ = &window;
 	std::unique_ptr<Deko3DLSFG::FrameGenerator> frameGenerator_;

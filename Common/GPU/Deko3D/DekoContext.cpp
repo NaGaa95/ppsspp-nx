@@ -491,6 +491,7 @@ private:
 	std::array<AutoRef<Image>, 3> backbuffers_;
 	AutoRef<Image> backDepth_;
 	AutoRef<Image> generatedDisplay_;
+	const DkImage *generatedInput_ = nullptr;
 	std::unique_ptr<Deko3DLSFG::FrameGenerator> frameGenerator_;
 	Deko3DLSFG::FramePacer framePacer_;
 	Deko3DLSFG::Config frameGenerationConfig_;
@@ -665,6 +666,7 @@ Context::~Context() {
 	DestroyPresets();
 	frameGenerator_.reset();
 	generatedDisplay_.reset(nullptr);
+	generatedInput_ = nullptr;
 	SwitchLSFG_SetDekoStatus(false, false);
 	nullTexture_.reset(nullptr);
 	defaultSampler_.reset(nullptr);
@@ -988,6 +990,7 @@ void Context::UpdateFrameGeneration() {
 			}
 			frameGenerator_.reset();
 			generatedDisplay_.reset(nullptr);
+			generatedInput_ = nullptr;
 			CollectRetired();
 		}
 	}
@@ -1075,12 +1078,20 @@ void Context::UpdateFrameGeneration() {
 		desc.depth = desc.mipLevels = 1;
 		desc.format = DataFormat::R8G8B8A8_UNORM;
 		frameGenerator_ = Deko3DLSFG::CreateFrameGenerator(std::move(services), config, frameShaderDirectory_, desc.width, desc.height);
-		if (frameGenerator_) {
-			generatedDisplay_.reset(static_cast<Image *>(CreateImage(desc, true, true)));
+		if (frameGenerator_ && frameGenerator_->InputImage()) {
+			generatedInput_ = frameGenerator_->InputImage();
+			auto *image = new Image();
+			image->owner = device_;
+			image->identity = device_->nextImage++;
+			image->Dimensions(desc);
+			static_cast<DkImage &>(image->image) = *generatedInput_;
+			dkImageViewDefaults(&image->view, &image->image);
+			generatedDisplay_.reset(image);
 		}
 		if (!frameGenerator_ || !generatedDisplay_) {
 			frameGenerator_.reset();
 			generatedDisplay_.reset(nullptr);
+			generatedInput_ = nullptr;
 			frameGenerationFailed_ = true;
 			ERROR_LOG(Log::G3D, "LSFG initialization failed");
 		}
@@ -1216,6 +1227,7 @@ void Context::Present(PresentMode mode) {
 	framePacer_.SetRefreshRate(nx2DisplayRefreshRate());
 #endif
 	if (generatedDisplay_ && displayUsed_) {
+		const DkImage *const realImage = generatedInput_ ? generatedInput_ : &generatedDisplay_->image;
 		const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 		const auto decision = framePacer_.Observe(now, frameGenerationState_.active, frameGenerator_ != nullptr);
 		const int pacing = decision.highRate ? 2 : decision.generate ? 1 : 0;
@@ -1229,7 +1241,7 @@ void Context::Present(PresentMode mode) {
 		if (decision.generate && frameGenerator_) {
 			resourceBindings_.Invalidate();
 			generated =
-				frameGenerator_->Generate(Commands(), generatedDisplay_->image, generatedDisplay_->Width(), generatedDisplay_->Height());
+				frameGenerator_->Generate(Commands(), *realImage, generatedDisplay_->Width(), generatedDisplay_->Height());
 			frameGenerationFailed_ = frameGenerator_->Failed();
 			stateDirty_ = true;
 			targetBound_ = false;
@@ -1245,11 +1257,11 @@ void Context::Present(PresentMode mode) {
 #endif
 #if defined(__SWITCH2__)
 		// (the guest gets the real frame only)
-		const int guestSlot = RecordGuestCopy(generatedDisplay_->image, generatedDisplay_->Width(), generatedDisplay_->Height());
+		const int guestSlot = RecordGuestCopy(*realImage, generatedDisplay_->Width(), generatedDisplay_->Height());
 #endif
 		const auto presentStart = std::chrono::steady_clock::now();
 		bool presented = !generated || PresentImage(*frameGenerator_->GeneratedImage(), generatedDisplay_->Width(), generatedDisplay_->Height());
-		presented = presented && PresentImage(generatedDisplay_->image, generatedDisplay_->Width(), generatedDisplay_->Height());
+		presented = presented && PresentImage(*realImage, generatedDisplay_->Width(), generatedDisplay_->Height());
 		framePacer_.PresentTime(
 			std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - presentStart).count());
 		if (!presented) {
@@ -2223,6 +2235,7 @@ void Context::Resize() {
 	}
 	frameGenerator_.reset();
 	generatedDisplay_.reset(nullptr);
+	generatedInput_ = nullptr;
 	frameGenerationFailed_ = false;
 	swapchain_ = nullptr;
 	backDepth_.reset(nullptr);
@@ -2246,6 +2259,16 @@ Image *Context::Color(Framebuffer *framebuffer) {
 	Commands();
 	displayUsed_ = true;
 	if (generatedDisplay_) {
+		if (frameGenerator_) {
+			const DkImage *input = frameGenerator_->InputImage();
+			if (input && input != generatedInput_) {
+				generatedInput_ = input;
+				static_cast<DkImage &>(generatedDisplay_->image) = *input;
+				dkImageViewDefaults(&generatedDisplay_->view, &generatedDisplay_->image);
+				generatedDisplay_->identity = device_->nextImage++;
+				targetBound_ = false;
+			}
+		}
 		return generatedDisplay_.ptr;
 	}
 	if (acquired_ < 0) {
