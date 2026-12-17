@@ -56,3 +56,6 @@ void CheckMemstickInstallState(SystemPageState *state);
 
 // The nickname is shown on both the Networking and System tabs.
 UI::View *AddNicknameChoice(SettingsPageHost *host, UI::ViewGroup *parent);
+#if PPSSPP_PLATFORM(SWITCH)
+void BuildSwitchFrameGenPage(SettingsPage *page);
+#endif

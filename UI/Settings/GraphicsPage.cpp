@@ -42,6 +42,180 @@
 #include "UI/Settings/MainSettingsPages.h"
 #if PPSSPP_PLATFORM(SWITCH)
 #include "Common/GPU/Vulkan/SwitchLSFG.h"
+#include "Common/StringUtils.h"
+#include "Common/UI/ViewGroup.h"
+
+namespace {
+class LiveLsfgStatusItem : public UI::InfoItem {
+public:
+	LiveLsfgStatusItem(std::string_view label, std::function<std::string()> getter)
+		: UI::InfoItem(label, getter()), getter_(std::move(getter)) {}
+	void Update() override {
+		UI::InfoItem::Update();
+		if (getter_) {
+			SetRightText(getter_());
+		}
+	}
+private:
+	std::function<std::string()> getter_;
+};
+} // namespace
+
+void BuildSwitchFrameGenPage(SettingsPage *page) {
+	using namespace UI;
+	SettingsPageHost *host = page->Host();
+	const bool isDeko = g_Config.iGPUBackend == (int)GPUBackend::DEKO3D;
+	const bool inGame = PSP_IsInited();
+	const bool lsfgPrepared = SwitchLSFG_IsPrepared();
+	const bool installed = SwitchLSFG_DllInstalled();
+	const bool fixedMode = g_Config.iSwitchFrameGenerationMode == 0;
+	const auto lsfgLiveEditable = [inGame, lsfgPrepared, isDeko] {
+		if (!inGame)
+			return SwitchLSFG_DllInstalled();
+		return (isDeko || lsfgPrepared) && SwitchLSFG_DllInstalled();
+	};
+	const auto lsfgActiveOrOn = [inGame] {
+		return inGame ? SwitchLSFG_IsEnabled() : g_Config.bSwitchFrameGeneration;
+	};
+
+	page->Header("Lossless Scaling");
+	page->Bool("LSFG",
+		[inGame] { return inGame ? SwitchLSFG_IsEnabled() : g_Config.bSwitchFrameGeneration; },
+		[inGame, isDeko, host](bool on) {
+			if (!inGame) {
+				g_Config.bSwitchFrameGeneration = on;
+				if (host)
+					host->RecreatePageViews();
+				return;
+			}
+			if (isDeko) {
+				g_Config.bSwitchFrameGeneration = on;
+			}
+			SwitchLSFG_RequestEnabled(on);
+			if (host)
+				host->RecreatePageViews();
+		})
+		.EnabledFunc([inGame, isDeko, lsfgPrepared] {
+			if (!inGame)
+				return SwitchLSFG_DllInstalled();
+			if (!SwitchLSFG_DllInstalled())
+				return false;
+			return isDeko ? (SwitchLSFG_IsEnabled() || SwitchLSFG_IsAvailable() || lsfgPrepared)
+						  : (lsfgPrepared && (SwitchLSFG_IsEnabled() || SwitchLSFG_IsAvailable()));
+		})
+		.Hint(SettingText::Raw(!isDeko && inGame && !lsfgPrepared
+			? "On Vulkan, enable LSFG before launching the game. MAKO Scaler and SMAA work without it."
+			: "Synthesizes intermediate frames from Lossless.dll."));
+
+	page->Info("Lossless.dll", installed ? "Installed" : "Not installed");
+
+	if (inGame) {
+		page->Custom("Status", [](UI::ViewGroup *parent) -> UI::View * {
+			return parent->Add(new LiveLsfgStatusItem("Status", []() -> std::string {
+				if (!SwitchLSFG_IsEnabled())
+					return "Off";
+				if (SwitchLSFG_IsPreparing())
+					return "Preparing...";
+				if (SwitchLSFG_IsHighRatePassthrough())
+					return "Native rate";
+				if (SwitchLSFG_GetMode() == SwitchLSFGMode::Fixed)
+					return StringFromFormat("Fixed %ux", SwitchLSFG_GetMultiplier());
+				const uint32_t target = SwitchLSFG_GetTargetFps();
+				return target > 0u ? StringFromFormat("Adaptive (%u FPS)", target) : "Adaptive";
+			}));
+		});
+	}
+
+	page->Custom("Mode", [host](UI::ViewGroup *parent) -> UI::View * {
+		static const char *names[] = { "Fixed", "Adaptive" };
+		static int mode;
+		mode = g_Config.iSwitchFrameGenerationMode == 0 ? 0 : 1;
+		PopupMultiChoice *choice = parent->Add(new PopupMultiChoice(&mode, "Mode",
+			names, 0, (int)std::size(names), I18NCat::GRAPHICS, host->PageScreenManager()));
+		choice->OnChoice.Add([host](UI::EventParams &) {
+			g_Config.iSwitchFrameGenerationMode = mode;
+			if (host)
+				host->RecreatePageViews();
+		});
+		return choice;
+	}).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+
+	page->Custom("Multiplier", [host](UI::ViewGroup *parent) -> UI::View * {
+		static const char *names[] = { "2x", "3x", "4x" };
+		static int multIdx;
+		multIdx = std::clamp(g_Config.iSwitchFrameGenerationMultiplier, 2, 4) - 2;
+		PopupMultiChoice *choice = parent->Add(new PopupMultiChoice(&multIdx, "Multiplier",
+			names, 0, (int)std::size(names), I18NCat::GRAPHICS, host->PageScreenManager()));
+		choice->OnChoice.Add([](UI::EventParams &) {
+			g_Config.iSwitchFrameGenerationMultiplier = multIdx + 2;
+		});
+		return choice;
+	}).Visible(fixedMode).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+
+	page->Custom("Adaptive target", [host](UI::ViewGroup *parent) -> UI::View * {
+#if defined(__SWITCH2__)
+		static const char *names[] = { "Auto", "50 FPS", "60 FPS", "90 FPS", "120 FPS" };
+		static constexpr int values[] = { 0, 50, 60, 90, 120 };
+#else
+		static const char *names[] = { "Auto", "50 FPS", "60 FPS" };
+		static constexpr int values[] = { 0, 50, 60 };
+#endif
+		static int targetIdx;
+		targetIdx = 0;
+		for (int i = 0; i < (int)std::size(values); ++i) {
+			if (g_Config.iSwitchFrameGenerationTargetFps == values[i]) {
+				targetIdx = i;
+				break;
+			}
+		}
+		PopupMultiChoice *choice = parent->Add(new PopupMultiChoice(&targetIdx, "Adaptive target",
+			names, 0, (int)std::size(names), I18NCat::GRAPHICS, host->PageScreenManager()));
+		choice->OnChoice.Add([](UI::EventParams &) {
+			g_Config.iSwitchFrameGenerationTargetFps = values[targetIdx];
+		});
+		return choice;
+	}).Visible(!fixedMode).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+
+	page->Custom("Flow resolution", [host](UI::ViewGroup *parent) -> UI::View * {
+		static const char *names[] = { "Quarter", "Half", "Full" };
+		static constexpr float scales[] = { 0.25f, 0.5f, 1.0f };
+		static int flow;
+		flow = g_Config.fSwitchFrameGenerationFlowScale >= 1.0f ? 2 : g_Config.fSwitchFrameGenerationFlowScale >= 0.5f ? 1 : 0;
+		PopupMultiChoice *choice = parent->Add(new PopupMultiChoice(&flow, "Flow resolution",
+			names, 0, (int)std::size(names), I18NCat::GRAPHICS, host->PageScreenManager()));
+		choice->OnChoice.Add([](UI::EventParams &) { g_Config.fSwitchFrameGenerationFlowScale = scales[flow]; });
+		return choice;
+	}).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+
+	page->Bool(&g_Config.bSwitchFrameGenerationPerformance, "Performance mode")
+		.EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+
+#if defined(__SWITCH2__)
+	page->Bool(&g_Config.bSwitchFrameGenerationFp16, "Half-precision (FP16)")
+		.EnabledFunc([inGame, isDeko, lsfgActiveOrOn] {
+			if (!lsfgActiveOrOn())
+				return false;
+			return isDeko ? SwitchLSFG_DllInstalled() : (!inGame && SwitchLSFG_DllInstalled());
+		})
+		.Hint(SettingText::Raw("Switch 2 only. Uses FP16 compute shaders with automatic FP32 fallback."));
+
+	page->Bool(&g_Config.bSwitchFrameGeneration120Hz, "120 Hz Docked Mode")
+		.EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+#endif
+
+	page->Header("MAKO Post-Processing");
+	page->Bool(&g_Config.bSwitchMakoScaler, "MAKO Scaler")
+		.OnChange([host](UI::EventParams &) {
+			if (host)
+				host->RecreatePageViews();
+		})
+		.Hint(SettingText::Raw("Open sharpened cubic spatial upscaler (no Lossless.dll required)."));
+	page->IntSlider(&g_Config.iSwitchMakoScalerSharpness, 0, 100, "MAKO Scaler sharpness")
+		.Default(50).Step(5).Format("%d%%").LiveUpdate()
+		.Enabled(&g_Config.bSwitchMakoScaler);
+	page->Bool(&g_Config.bSwitchMakoSMAA, "MAKO SMAA")
+		.Hint(SettingText::Raw("Open SMAA 1x (HIGH) anti-aliasing (no Lossless.dll required)."));
+}
 #endif
 
 static bool UsingHardwareTextureScaling() {
@@ -216,18 +390,7 @@ void BuildGraphicsSettings(SettingsPage *page) {
 
 #if PPSSPP_PLATFORM(SWITCH)
 	if (g_Config.iGPUBackend == (int)GPUBackend::VULKAN || g_Config.iGPUBackend == (int)GPUBackend::DEKO3D) {
-		page->Bool(&g_Config.bSwitchFrameGeneration, "LSFG 2x").EnabledFunc([] { return !PSP_IsInited() && SwitchLSFG_IsInstalled(); });
-		page->Custom("Optical flow resolution", [host](UI::ViewGroup *parent) -> UI::View * {
-			static const char *names[] = { "Quarter", "Half", "Full" };
-			static constexpr float scales[] = { 0.25f, 0.5f, 1.0f };
-			static int flow;
-			flow = g_Config.fSwitchFrameGenerationFlowScale == 1.0f ? 2 : g_Config.fSwitchFrameGenerationFlowScale == 0.5f ? 1 : 0;
-			PopupMultiChoice *choice = parent->Add(new PopupMultiChoice(&flow, T(I18NCat::GRAPHICS, "Optical flow resolution"),
-				names, 0, (int)std::size(names), I18NCat::GRAPHICS, host->PageScreenManager()));
-			choice->OnChoice.Add([](UI::EventParams &) { g_Config.fSwitchFrameGenerationFlowScale = scales[flow]; });
-			return choice;
-		}).EnabledFunc([] { return !PSP_IsInited(); });
-		page->Bool(&g_Config.bSwitchFrameGenerationPerformance, "LSFG performance mode").EnabledFunc([] { return !PSP_IsInited(); });
+		page->Link({I18NCat::GRAPHICS, "Frame Generation"}, I18NCat::GRAPHICS, &BuildSwitchFrameGenPage);
 	}
 #endif
 

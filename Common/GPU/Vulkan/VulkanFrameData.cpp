@@ -156,18 +156,20 @@ VkResult FrameData::QueuePresent(VulkanContext *vulkan, FrameDataShared &shared)
 	}
 
 #if PPSSPP_PLATFORM(SWITCH)
+	SwitchLSFG_TakeLastGeneratedCount();
 	VkResult result = VK_SUCCESS;
 	if (SwitchLSFG_Present(vulkan->GetGraphicsQueue(), present, result)) {
-		if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
-			saltynx_frame(3);
+		const uint32_t generated = SwitchLSFG_TakeLastGeneratedCount();
+		if ((result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) && SwitchLSFG_ShouldReportSaltyNX()) {
+			saltynx_frame_count(3, 1u + generated);
 		}
 		return result;
 	}
 #endif
 	const VkResult presentResult = vkQueuePresentKHR(vulkan->GetGraphicsQueue(), &present);
 #if PPSSPP_PLATFORM(SWITCH)
-	if (presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR) {
-		saltynx_frame(3);
+	if ((presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR) && SwitchLSFG_ShouldReportSaltyNX()) {
+		saltynx_frame_count(3, 1u);
 	}
 #endif
 	return presentResult;

@@ -33,9 +33,15 @@ def main():
     controls = (root / "Common/GPU/Vulkan/SwitchLSFG.cpp").read_text()
     context = (root / "Common/GPU/Deko3D/DekoContext.cpp").read_text()
     functions = "\n".join(function(controls, signature) for signature in (
-        "void SwitchLSFG_Configure(", "void SwitchLSFG_SetFastForward(", "SwitchLSFGDekoState SwitchLSFG_PollDeko()",
+        "float FlowScale(", "SwitchLSFGMode ConfiguredMode()", "uint32_t ConfiguredMultiplier()",
+        "uint32_t ConfiguredTargetFps()", "bool ConfiguredFp16()",
+        "void SwitchLSFG_Configure(", "void SwitchLSFG_SetFastForward(",
+        "bool SwitchLSFG_ConsumeUniqueFrame(", "bool SwitchLSFG_ShouldReportSaltyNX()",
+        "void SwitchLSFG_SetLastGeneratedCount(",
+        "SwitchLSFGDekoState SwitchLSFG_PollDeko()",
         "void SwitchLSFG_SetDekoStatus(", "bool SwitchLSFG_IsPrepared()",
         "bool SwitchLSFG_IsInstalled()", "bool SwitchLSFG_IsAvailable()",
+        "bool SwitchLSFG_IsPreparing()",
         "bool SwitchLSFG_IsEnabled()", "bool SwitchLSFG_IsHighRatePassthrough()",
         "bool SwitchLSFG_RequestEnabled(", "void SwitchLSFG_ResetSession()"))
     methods = "\n".join(function(context, signature) for signature in (
@@ -53,7 +59,8 @@ def main():
         executable = folder / "test"
         compiler = shlex.split(os.environ.get("CXX", "clang++"))
         subprocess.run(compiler + ["-std=c++17", "-O1", "-g", "-pthread", "-fsanitize=address,undefined",
-                                  "-fno-omit-frame-pointer", "-I", str(root), str(source), "-o", str(executable)], check=True)
+                                  "-fno-omit-frame-pointer", "-I", str(root), str(source),
+                                  str(root / "Common/GPU/SwitchLSFGScheduler.cpp"), "-o", str(executable)], check=True)
         subprocess.run([str(executable)], check=True)
 
 

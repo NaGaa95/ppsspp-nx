@@ -38,10 +38,11 @@ def main():
     globals_begin = re.search(r"constexpr const char\s*\*\s*kShaderDllPath", controls).start()
     globals_end = controls.index("bool FileReadable(")
     implementations = "\n".join(function(controls, signature) for signature in (
-        "void DestroyRuntime()", "void ResetTiming()", "void SwitchLSFG_Configure(",
-        "void SwitchLSFG_SetFastForward(", "bool SwitchLSFG_IsEnabled()",
-        "bool SwitchLSFG_IsHighRatePassthrough()", "bool SwitchLSFG_RequestEnabled(",
-        "uint64_t ObserveSourcePresent()", "bool SourceIsHighRate()", "bool DisplayDoublesHighRate()"))
+        "void DestroyRuntime()", "void ResetTiming()", "uint32_t CurrentDisplayRefreshHz()",
+        "void SwitchLSFG_Configure(", "void SwitchLSFG_SetFastForward(",
+        "bool SwitchLSFG_ConsumeUniqueFrame(", "void SwitchLSFG_SetLastGeneratedCount(",
+        "bool SwitchLSFG_IsEnabled()", "bool SwitchLSFG_IsHighRatePassthrough()",
+        "bool SwitchLSFG_RequestEnabled("))
     implementations += "\n" + function(old, "bool SwitchLSFG_Present(")
     fields_start = re.search(r"std::array<bool,\s*2>\s+sourceInitialized", bridge).start()
     fields_end = fields_start + re.search(r"\bsize_t\s+slotCursor\s*\{\};", bridge[fields_start:]).end()
@@ -65,7 +66,8 @@ def main():
         compiler = shlex.split(os.environ.get("CXX", "clang++"))
         subprocess.run(compiler + ["-std=c++20", "-O1", "-g", "-pthread", "-fsanitize=address,undefined",
                                   "-fno-omit-frame-pointer", "-I", str(root), "-I", str(root / "ext"),
-                                  str(source), "-o", str(executable)], check=True)
+                                  str(source), str(root / "Common/GPU/SwitchLSFGScheduler.cpp"),
+                                  "-o", str(executable)], check=True)
         subprocess.run([str(executable)], check=True)
 
 

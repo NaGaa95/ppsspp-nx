@@ -453,6 +453,7 @@ target_link_libraries(Common ${GlslangLibs})
 
 if(USE_LIBNX)
 	target_sources(Common PRIVATE SwitchSaltyNX.cpp SwitchSaltyNX.h switch_audren.c switch_audren.h)
+	target_sources(Common PRIVATE GPU/SwitchLSFGScheduler.cpp GPU/SwitchLSFGScheduler.h)
 	target_sources(Common PRIVATE GPU/Deko3D/DekoContext.cpp GPU/Deko3D/DekoContext.h GPU/Deko3D/DekoMemoryPool.h)
 	target_sources(Common PRIVATE GPU/Deko3D/ShaderDiskCache.cpp GPU/Deko3D/ShaderDiskCache.h)
 	if(PPSSPP_SWITCH2)

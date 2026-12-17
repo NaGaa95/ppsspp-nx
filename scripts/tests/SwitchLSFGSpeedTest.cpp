@@ -6,6 +6,7 @@
 #define VK_USE_64_BIT_PTR_DEFINES 0
 #include "Common/GPU/Vulkan/SwitchLSFG.h"
 #include "Common/GPU/Vulkan/lsfg/lsfg_bridge.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -30,6 +31,8 @@ uint64_t MonotonicNs() { return now; }
 struct {
 	bool bSwitchFrameGeneration = true, bSwitchFrameGenerationPerformance = true;
 	float fSwitchFrameGenerationFlowScale = .25f;
+	int iSwitchFrameGenerationMode = 1, iSwitchFrameGenerationMultiplier = 2, iSwitchFrameGenerationTargetFps = 0;
+	bool bSwitchFrameGenerationFp16 = false;
 	bool bVSync = true, bLowLatencyPresent = false;
 } g_Config;
 // GLOBALS
@@ -81,9 +84,12 @@ struct Vulkan {
 };
 } // namespace vk
 struct FrameSlot {
-	vk::CommandBuffer frame, restore;
+	vk::CommandBuffer frame;
+	std::array<vk::CommandBuffer, 3> extra{};
 	vk::Fence completion;
-	vk::Semaphore acquired{1}, generated{2}, original{3};
+	std::array<vk::Semaphore, 3> acquired{vk::Semaphore{1}, vk::Semaphore{1}, vk::Semaphore{1}};
+	std::array<vk::Semaphore, 3> generated{vk::Semaphore{2}, vk::Semaphore{2}, vk::Semaphore{2}};
+	vk::Semaphore original{3};
 	bool pending = false;
 };
 struct FakeContext {
@@ -95,13 +101,15 @@ struct Backend {
 		return 10 + index;
 	}
 	VkImage destinationImage(FakeContext &, size_t index) {
-		assert(index == 0);
-		return 20;
+		assert(index < 3);
+		return 20 + index;
 	}
-	void recordFrame(FakeContext &context, const vk::CommandBuffer &) {
+	void recordFrame(FakeContext &context, const vk::CommandBuffer &, const float *, size_t count) {
 		assert(lastCaptured == context.phase % 2);
 		++context.phase;
-		++dispatches;
+		if (count > 0) {
+			++dispatches;
+		}
 	}
 };
 struct LsfgNxRuntime {
@@ -121,8 +129,8 @@ struct LsfgNxRuntime {
 		lastCaptured = target - 10;
 		++captures;
 	}
-	void recordOutput(const vk::CommandBuffer &, VkImage output, VkImage target) {
-		assert(output == 20 && target >= 1000 && target <= 1003);
+	void recordOutput(const vk::CommandBuffer &, VkImage output, VkImage target, bool) {
+		assert(output >= 20 && output <= 22 && target >= 1000 && target <= 1003);
 	}
 	void recordOriginal(const vk::CommandBuffer &, VkImage source, VkImage target) {
 		assert(source >= 10 && source <= 11 && target >= 1000 && target <= 1003);
@@ -138,14 +146,19 @@ extern "C" void lsfg_nx_destroy(LsfgNxRuntime *runtime) {
 		delete runtime;
 	}
 }
-extern "C" bool lsfg_nx_present(LsfgNxRuntime *runtime, VkQueue queue, const VkPresentInfoKHR *info, VkResult *result) {
-	*result = runtime->present(queue, *info);
+extern "C" bool lsfg_nx_present(LsfgNxRuntime *runtime, VkQueue queue, const VkPresentInfoKHR *info,
+								const float *timestamps, uint32_t generated_count, uint32_t *out_generated_presented, VkResult *result) {
+	*result = runtime->present(queue, *info, timestamps, generated_count, out_generated_presented);
 	return true;
 }
 // RESET_EXPORT
-bool TryCreateRuntime(VkQueue) {
+bool TryCreateRuntime(VkQueue, float, bool, uint32_t capacity) {
 	if (!s_runtime) {
 		s_runtime = lsfg_nx_create(nullptr);
+		if (s_runtime) {
+			s_runtime->maxGeneratedFrames = capacity;
+			s_runtimeCapacity = capacity;
+		}
 	}
 	return true;
 }
@@ -241,7 +254,6 @@ int main() {
 		assert(generatedPresents == generated && extraAcquires == acquired && dispatches == recorded && fenceWaits == waited);
 		assert(s_runtime == retained && creates == 1 && destroys == 0 && SwitchLSFG_IsEnabled() && g_Config.bSwitchFrameGeneration);
 		timing.ComputePresentMode(&draw, false);
-		Present(8, 33'333'333, true);
 		const auto originals = originalPresents;
 		Present(3);
 		assert(originalPresents == originals + 3 && generatedPresents == generated && s_runtime == retained);
@@ -252,7 +264,6 @@ int main() {
 	const auto generated = generatedPresents;
 	SwitchLSFG_SetFastForward(true);
 	SwitchLSFG_SetFastForward(false);
-	Present(8, 33'333'333, true);
 	Present(3);
 	assert(generatedPresents == generated);
 	Present(20);

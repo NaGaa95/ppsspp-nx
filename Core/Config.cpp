@@ -1028,6 +1028,9 @@ static constexpr ConfigSetting graphicsSettings[] = {
 		.Label(I18NCat::GRAPHICS, "Device"),
 #if PPSSPP_PLATFORM(SWITCH)
 	ConfigSetting("SwitchFrameGeneration", SETTING(g_Config, bSwitchFrameGeneration), false, CfgFlag::PER_GAME),
+	ConfigSetting("SwitchFrameGenerationMode", SETTING(g_Config, iSwitchFrameGenerationMode), 1, CfgFlag::PER_GAME),
+	ConfigSetting("SwitchFrameGenerationMultiplier", SETTING(g_Config, iSwitchFrameGenerationMultiplier), 2, CfgFlag::PER_GAME),
+	ConfigSetting("SwitchFrameGenerationTargetFps", SETTING(g_Config, iSwitchFrameGenerationTargetFps), 0, CfgFlag::PER_GAME),
 #if defined(__SWITCH2__)
 	// (its own key: the Switch reads the same ppsspp.ini, with its own default)
 	ConfigSetting("Switch2FrameGenerationFlowScale", SETTING(g_Config, fSwitchFrameGenerationFlowScale), SWITCH_LSFG_DEFAULT_FLOW_SCALE, CfgFlag::PER_GAME),
@@ -1036,8 +1039,12 @@ static constexpr ConfigSetting graphicsSettings[] = {
 #endif
 	ConfigSetting("SwitchFrameGenerationPerformance", SETTING(g_Config, bSwitchFrameGenerationPerformance), true, CfgFlag::PER_GAME),
 #if defined(__SWITCH2__)
+	ConfigSetting("SwitchFrameGenerationFp16", SETTING(g_Config, bSwitchFrameGenerationFp16), false, CfgFlag::PER_GAME),
 	ConfigSetting("SwitchFrameGeneration120Hz", SETTING(g_Config, bSwitchFrameGeneration120Hz), false, CfgFlag::PER_GAME),
 #endif
+	ConfigSetting("SwitchMakoScaler", SETTING(g_Config, bSwitchMakoScaler), false, CfgFlag::PER_GAME),
+	ConfigSetting("SwitchMakoScalerSharpness", SETTING(g_Config, iSwitchMakoScalerSharpness), 50, CfgFlag::PER_GAME),
+	ConfigSetting("SwitchMakoSMAA", SETTING(g_Config, bSwitchMakoSMAA), false, CfgFlag::PER_GAME),
 #endif
 #ifdef _WIN32
 	ConfigSetting("D3D11Device", SETTING(g_Config, sD3D11Device), "", CfgFlag::DEFAULT)

@@ -5,6 +5,7 @@
 #include "Common/nx2_platform.h"
 #endif
 #if PPSSPP_PLATFORM(SWITCH)
+#include "Common/GPU/Vulkan/SwitchLSFG.h"
 #include "Common/SwitchSaltyNX.h"
 #endif
 
@@ -512,7 +513,9 @@ bool SDLGLGraphicsContext::InitSurface(WindowSystem winsys, void *data1, void *d
 		SDL_GL_SwapWindow(window_);
 #endif
 #if PPSSPP_PLATFORM(SWITCH)
-		saltynx_frame(2);
+		if (SwitchLSFG_ShouldReportSaltyNX()) {
+			saltynx_frame_count(2, 1u);
+		}
 #endif
 	});
 	renderManager_->SetSwapIntervalFunction([&](int interval) {

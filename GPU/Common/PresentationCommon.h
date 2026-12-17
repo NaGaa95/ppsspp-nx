@@ -267,4 +267,30 @@ protected:
 	Draw::Framebuffer *postShaderOutput_ = nullptr;
 	FRect rc_;
 	OutputFlags outputFlags_ = OutputFlags::DEFAULT;
+#if PPSSPP_PLATFORM(SWITCH)
+	bool EnsureMakoQuadVS();
+	bool EnsureMakoScaleResources();
+	bool EnsureMakoSmaaResources();
+	bool EnsureMakoFramebuffer(Draw::Framebuffer *&fbo, int w, int h, const char *tag);
+	void DestroyMakoResources();
+	void ReleaseMakoTempFramebuffers(bool keepScale, bool keepSmaa, bool keepPostTmp);
+
+	Draw::ShaderModule *makoQuadVS_ = nullptr;
+	Draw::Pipeline *makoScalePipeline_ = nullptr;
+	Draw::Pipeline *makoSmaaEdgesPipeline_ = nullptr;
+	Draw::Pipeline *makoSmaaWeightsPipeline_ = nullptr;
+	Draw::Pipeline *makoSmaaBlendPipeline_ = nullptr;
+	Draw::Texture *makoSmaaAreaTex_ = nullptr;
+	Draw::Texture *makoSmaaSearchTex_ = nullptr;
+	Draw::Framebuffer *makoScaleOutput_ = nullptr;
+	Draw::Framebuffer *makoPostTmp_ = nullptr;
+	Draw::Framebuffer *makoSmaaEdges_ = nullptr;
+	Draw::Framebuffer *makoSmaaWeights_ = nullptr;
+	Draw::Framebuffer *makoSmaaOutput_ = nullptr;
+	bool makoQuadVSFailed_ = false;
+	bool makoScaleFailed_ = false;
+	bool makoSmaaFailed_ = false;
+	bool makoScaled_ = false;
+	bool makoConsumedFinalPost_ = false;
+#endif
 };

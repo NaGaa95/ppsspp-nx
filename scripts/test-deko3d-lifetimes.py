@@ -148,7 +148,7 @@ struct Context {
 	AutoRef<Image> generatedDisplay_;
 	struct Generator { void Reset() {} };
 	std::unique_ptr<Generator> frameGenerator_;
-	struct Pacer { void Reset() {} } framePacer_;
+	struct Scheduler { void Reset() {} } frameScheduler_;
 	bool frameGenerationFailed_ = false;
 	NWindow window;
 	void *window_ = &window;

@@ -25,7 +25,10 @@
 #include "ppsspp_config.h"
 #include "Common/GPU/thin3d.h"
 #if PPSSPP_PLATFORM(SWITCH)
+#include "Common/GPU/Vulkan/SwitchLSFG.h"
 #include "Common/SwitchSaltyNX.h"
+#include "GPU/Common/MakoPostShaders.h"
+#include "GPU/Common/MakoSmaaTables.h"
 #endif
 #include "Common/GPU/ShaderWriter.h"
 
@@ -599,7 +602,11 @@ void PresentationCommon::CreateDeviceObjects() {
 	_dbg_assert_(vdata_ == nullptr);
 
 	// TODO: Could probably just switch to DrawUP, it's supported well by all backends now.
+#if PPSSPP_PLATFORM(SWITCH)
+	vdata_ = draw_->CreateBuffer(sizeof(Vertex) * 16, BufferUsageFlag::DYNAMIC | BufferUsageFlag::VERTEXDATA);
+#else
 	vdata_ = draw_->CreateBuffer(sizeof(Vertex) * 12, BufferUsageFlag::DYNAMIC | BufferUsageFlag::VERTEXDATA);
+#endif
 
 	samplerNearest_ = draw_->CreateSamplerState({ TextureFilter::NEAREST, TextureFilter::NEAREST, TextureFilter::NEAREST, 0.0f, TextureAddressMode::CLAMP_TO_EDGE, TextureAddressMode::CLAMP_TO_EDGE, TextureAddressMode::CLAMP_TO_EDGE });
 	samplerLinear_ = draw_->CreateSamplerState({ TextureFilter::LINEAR, TextureFilter::LINEAR, TextureFilter::LINEAR, 0.0f, TextureAddressMode::CLAMP_TO_EDGE, TextureAddressMode::CLAMP_TO_EDGE, TextureAddressMode::CLAMP_TO_EDGE });
@@ -671,7 +678,176 @@ void PresentationCommon::DestroyDeviceObjects() {
 	restorePostShader_ = usePostShader_;
 	DestroyPostShader();
 	DestroyStereoShader();
+#if PPSSPP_PLATFORM(SWITCH)
+	DestroyMakoResources();
+#endif
 }
+
+#if PPSSPP_PLATFORM(SWITCH)
+bool PresentationCommon::EnsureMakoQuadVS() {
+	if (makoQuadVS_)
+		return true;
+	if (makoQuadVSFailed_ || !draw_)
+		return false;
+	makoQuadVS_ = draw_->CreateShaderModule(ShaderStage::Vertex, GLSL_VULKAN,
+		(const uint8_t *)MakoPost::kQuadVertexShader, strlen(MakoPost::kQuadVertexShader), "mako_quad_vs");
+	if (!makoQuadVS_) {
+		makoQuadVSFailed_ = true;
+		ERROR_LOG(Log::FrameBuf, "MAKO: failed to compile quad vertex shader");
+		return false;
+	}
+	return true;
+}
+
+bool PresentationCommon::EnsureMakoScaleResources() {
+	if (makoScalePipeline_)
+		return true;
+	if (makoScaleFailed_ || !EnsureMakoQuadVS())
+		return false;
+	Draw::ShaderModule *fs = draw_->CreateShaderModule(ShaderStage::Fragment, GLSL_VULKAN,
+		(const uint8_t *)MakoPost::kScaleFragmentShader, strlen(MakoPost::kScaleFragmentShader), "mako_scale_fs");
+	if (!fs) {
+		makoScaleFailed_ = true;
+		ERROR_LOG(Log::FrameBuf, "MAKO: failed to compile spatial scaler fragment shader");
+		return false;
+	}
+	static const UniformBufferDesc scaleUBDesc{ 32, {
+		{ "u_srcRect", 0, -1, UniformType::FLOAT4, 0 },
+		{ "u_dstSharp", 1, -1, UniformType::FLOAT4, 16 },
+	} };
+	makoScalePipeline_ = CreatePipeline({ makoQuadVS_, fs }, false, &scaleUBDesc);
+	fs->Release();
+	if (!makoScalePipeline_) {
+		makoScaleFailed_ = true;
+		ERROR_LOG(Log::FrameBuf, "MAKO: failed to create spatial scaler pipeline");
+		return false;
+	}
+	return true;
+}
+
+bool PresentationCommon::EnsureMakoSmaaResources() {
+	if (makoSmaaEdgesPipeline_ && makoSmaaWeightsPipeline_ && makoSmaaBlendPipeline_ &&
+		makoSmaaAreaTex_ && makoSmaaSearchTex_) {
+		return true;
+	}
+	if (makoSmaaFailed_ || !EnsureMakoQuadVS())
+		return false;
+
+	static const UniformBufferDesc smaaUBDesc{ 16, {
+		{ "u_pad0", 0, -1, UniformType::FLOAT4, 0 },
+	} };
+	auto buildPass = [&](const char *src, const char *tag, Draw::Pipeline *&out) -> bool {
+		if (out)
+			return true;
+		Draw::ShaderModule *fs = draw_->CreateShaderModule(ShaderStage::Fragment, GLSL_VULKAN,
+			(const uint8_t *)src, strlen(src), tag);
+		if (!fs)
+			return false;
+		out = CreatePipeline({ makoQuadVS_, fs }, false, &smaaUBDesc);
+		fs->Release();
+		return out != nullptr;
+	};
+	if (!buildPass(MakoPost::kSmaaEdgesFragmentShader, "mako_smaa_edges_fs", makoSmaaEdgesPipeline_) ||
+		!buildPass(MakoPost::kSmaaWeightsFragmentShader, "mako_smaa_weights_fs", makoSmaaWeightsPipeline_) ||
+		!buildPass(MakoPost::kSmaaBlendFragmentShader, "mako_smaa_blend_fs", makoSmaaBlendPipeline_)) {
+		makoSmaaFailed_ = true;
+		ERROR_LOG(Log::FrameBuf, "MAKO: failed to create SMAA pipelines");
+		return false;
+	}
+	if (!makoSmaaAreaTex_) {
+		const uint32_t aw = mako::layer::embedded::smaaAreaTableWidth;
+		const uint32_t ah = mako::layer::embedded::smaaAreaTableHeight;
+		std::vector<uint8_t> rgba(aw * ah * 4u);
+		const auto &src = mako::layer::embedded::smaaAreaTable;
+		for (uint32_t i = 0; i < aw * ah; ++i) {
+			rgba[i * 4u + 0u] = src[i * 2u + 0u];
+			rgba[i * 4u + 1u] = src[i * 2u + 1u];
+			rgba[i * 4u + 2u] = 0u;
+			rgba[i * 4u + 3u] = 255u;
+		}
+		Draw::TextureDesc desc{};
+		desc.type = Draw::TextureType::LINEAR2D;
+		desc.format = Draw::DataFormat::R8G8B8A8_UNORM;
+		desc.width = (int)aw;
+		desc.height = (int)ah;
+		desc.depth = 1;
+		desc.mipLevels = 1;
+		desc.tag = "mako_smaa_area";
+		desc.initData.push_back(rgba.data());
+		makoSmaaAreaTex_ = draw_->CreateTexture(desc);
+	}
+	if (!makoSmaaSearchTex_) {
+		const uint32_t sw = mako::layer::embedded::smaaSearchTableWidth;
+		const uint32_t sh = mako::layer::embedded::smaaSearchTableHeight;
+		std::vector<uint8_t> rgba(sw * sh * 4u);
+		const auto &src = mako::layer::embedded::smaaSearchTable;
+		for (uint32_t i = 0; i < sw * sh; ++i) {
+			rgba[i * 4u + 0u] = src[i];
+			rgba[i * 4u + 1u] = 0u;
+			rgba[i * 4u + 2u] = 0u;
+			rgba[i * 4u + 3u] = 255u;
+		}
+		Draw::TextureDesc desc{};
+		desc.type = Draw::TextureType::LINEAR2D;
+		desc.format = Draw::DataFormat::R8G8B8A8_UNORM;
+		desc.width = (int)sw;
+		desc.height = (int)sh;
+		desc.depth = 1;
+		desc.mipLevels = 1;
+		desc.tag = "mako_smaa_search";
+		desc.initData.push_back(rgba.data());
+		makoSmaaSearchTex_ = draw_->CreateTexture(desc);
+	}
+	if (!makoSmaaAreaTex_ || !makoSmaaSearchTex_) {
+		makoSmaaFailed_ = true;
+		ERROR_LOG(Log::FrameBuf, "MAKO: failed to upload SMAA lookup tables");
+		return false;
+	}
+	return true;
+}
+
+bool PresentationCommon::EnsureMakoFramebuffer(Draw::Framebuffer *&fbo, int w, int h, const char *tag) {
+	if (w <= 0 || h <= 0)
+		return false;
+	if (fbo) {
+		int cw = 0, ch = 0;
+		draw_->GetFramebufferDimensions(fbo, &cw, &ch);
+		if (cw == w && ch == h)
+			return true;
+		DoRelease(fbo);
+	}
+	fbo = draw_->CreateFramebuffer({ w, h, 1, 1, 0, false, tag });
+	return fbo != nullptr;
+}
+
+void PresentationCommon::ReleaseMakoTempFramebuffers(bool keepScale, bool keepSmaa, bool keepPostTmp) {
+	if (!keepScale)
+		DoRelease(makoScaleOutput_);
+	if (!keepSmaa) {
+		DoRelease(makoSmaaEdges_);
+		DoRelease(makoSmaaWeights_);
+		DoRelease(makoSmaaOutput_);
+	}
+	if (!keepPostTmp)
+		DoRelease(makoPostTmp_);
+}
+
+void PresentationCommon::DestroyMakoResources() {
+	DoRelease(makoQuadVS_);
+	DoRelease(makoScalePipeline_);
+	DoRelease(makoSmaaEdgesPipeline_);
+	DoRelease(makoSmaaWeightsPipeline_);
+	DoRelease(makoSmaaBlendPipeline_);
+	DoRelease(makoSmaaAreaTex_);
+	DoRelease(makoSmaaSearchTex_);
+	ReleaseMakoTempFramebuffers(false, false, false);
+	makoQuadVSFailed_ = false;
+	makoScaleFailed_ = false;
+	makoSmaaFailed_ = false;
+	makoScaled_ = false;
+	makoConsumedFinalPost_ = false;
+}
+#endif
 
 void PresentationCommon::DestroyPostShader() {
 	usePostShader_ = false;
@@ -782,6 +958,10 @@ void PresentationCommon::RunPostshaderPasses(const DisplayLayoutConfig &config, 
 
 	postShaderOutput_ = nullptr;
 	outputFlags_ = flags;
+#if PPSSPP_PLATFORM(SWITCH)
+	makoScaled_ = false;
+	makoConsumedFinalPost_ = false;
+#endif
 
 	// TODO: If shader objects have been created by now, we might have received errors.
 	// GLES can have the shader fail later, shader->failed / shader->error.
@@ -820,8 +1000,20 @@ void PresentationCommon::RunPostshaderPasses(const DisplayLayoutConfig &config, 
 
 	if (!srcTexture_ && !srcFramebuffer_) {
 		// Presenting blank, no need to run post shaders. But we did compute the output rect.
+#if PPSSPP_PLATFORM(SWITCH)
+		ReleaseMakoTempFramebuffers(false, false, false);
+#endif
 		return;
 	}
+
+#if PPSSPP_PLATFORM(SWITCH)
+	const bool canMako = (lang_ == GLSL_VULKAN) && !useStereo && !vrStereo &&
+		!(flags & (OutputFlags::RB_SWIZZLE | OutputFlags::NO_POST_SHADER)) &&
+		(g_Config.iGPUBackend == (int)GPUBackend::VULKAN || g_Config.iGPUBackend == (int)GPUBackend::DEKO3D);
+	const SwitchMakoPostConfig makoCfg = canMako ? SwitchLSFG_GetMakoPostConfig() : SwitchMakoPostConfig{};
+	const bool wantMako = makoCfg.smaaEnabled || makoCfg.scalerEnabled;
+	const bool makoWillConsumeFinalPost = wantMako && isFinalAtOutputResolution && previousFramebuffers_.empty();
+#endif
 
 	// To make buffer updates easier, we use one array of verts.
 	int postVertsOffset = (int)sizeof(Vertex) * 4;
@@ -836,11 +1028,15 @@ void PresentationCommon::RunPostshaderPasses(const DisplayLayoutConfig &config, 
 		finalV1 = 1.0f;
 	}
 
-	// Our vertex buffer is split into three parts, with four vertices each:
+	// Our vertex buffer is split into three parts, with four vertices each (plus a fourth full-UV copy for MAKO):
 	// 0-3: The final blit vertices (needs to handle cropping the input ONLY if post-processing is not enabled)
 	// 4-7: Post-processing, other passes
 	// 8-11: Post-processing, first pass (needs to handle cropping the input image, if wrong dimensions)
+#if PPSSPP_PLATFORM(SWITCH)
+	Vertex verts[16] = {
+#else
 	Vertex verts[12] = {
+#endif
 		{ rc_.x, rc_.y, 0, finalU0, finalV0, 0xFFFFFFFF }, // TL
 		{ rc_.x + rc_.w, rc_.y, 0, finalU1, finalV0, 0xFFFFFFFF }, // TR
 		{ rc_.x, rc_.y + rc_.h, 0, finalU0, finalV1, 0xFFFFFFFF }, // BL
@@ -855,6 +1051,15 @@ void PresentationCommon::RunPostshaderPasses(const DisplayLayoutConfig &config, 
 		verts[i].y = verts[i].y * invDestH - 1.0f;
 	}
 
+#if PPSSPP_PLATFORM(SWITCH)
+	if (wantMako) {
+		// Full [0, 1] UV copy of the final quad (with matching rotation/pillarbox/flip) for MAKO-scaled output.
+		verts[12] = { verts[0].x, verts[0].y, 0, 0.0f, 0.0f, 0xFFFFFFFF };
+		verts[13] = { verts[1].x, verts[1].y, 0, 1.0f, 0.0f, 0xFFFFFFFF };
+		verts[14] = { verts[2].x, verts[2].y, 0, 0.0f, 1.0f, 0xFFFFFFFF };
+		verts[15] = { verts[3].x, verts[3].y, 0, 1.0f, 1.0f, 0xFFFFFFFF };
+	}
+#endif
 	if (uvRotation != ROTATION_LOCKED_HORIZONTAL) {
 		struct {
 			float u;
@@ -885,6 +1090,19 @@ void PresentationCommon::RunPostshaderPasses(const DisplayLayoutConfig &config, 
 			verts[i].u = temp[i].u;
 			verts[i].v = temp[i].v;
 		}
+#if PPSSPP_PLATFORM(SWITCH)
+		if (wantMako) {
+			for (int i = 0; i < 4; i++) {
+				int otherI = rotLookup[(rotLookup[i] + rotation) & 3];
+				temp[i].u = verts[12 + otherI].u;
+				temp[i].v = verts[12 + otherI].v;
+			}
+			for (int i = 0; i < 4; i++) {
+				verts[12 + i].u = temp[i].u;
+				verts[12 + i].v = temp[i].v;
+			}
+		}
+#endif
 	}
 
 #ifdef __LIBRETRO__
@@ -893,7 +1111,11 @@ void PresentationCommon::RunPostshaderPasses(const DisplayLayoutConfig &config, 
 		vrUV_[i][1] = verts[i].v;
 	}
 #endif
+#if PPSSPP_PLATFORM(SWITCH)
+	if ((isFinalAtOutputResolution && !makoWillConsumeFinalPost) || useStereo) {
+#else
 	if (isFinalAtOutputResolution || useStereo) {
+#endif
 		// In this mode, we ignore the output's rotation matrix. Apply manually.
 		if (output.rotation != DisplayRotation::ROTATE_0) {
 			for (int i = 0; i < 4; i++) {
@@ -910,6 +1132,10 @@ void PresentationCommon::RunPostshaderPasses(const DisplayLayoutConfig &config, 
 		for (int i = 0; i < 4; i++) {
 			// Looks about right.
 			verts[i].x *= 0.75f;
+#if PPSSPP_PLATFORM(SWITCH)
+			if (wantMako)
+				verts[12 + i].x *= 0.75f;
+#endif
 		}
 	}
 
@@ -917,6 +1143,10 @@ void PresentationCommon::RunPostshaderPasses(const DisplayLayoutConfig &config, 
 	if (flags & OutputFlags::BACKBUFFER_FLIPPED) {
 		for (int i = 0; i < 4; i++) {
 			verts[i].y = -verts[i].y;
+#if PPSSPP_PLATFORM(SWITCH)
+			if (wantMako)
+				verts[12 + i].y = -verts[12 + i].y;
+#endif
 		}
 	}
 
@@ -1002,8 +1232,20 @@ void PresentationCommon::RunPostshaderPasses(const DisplayLayoutConfig &config, 
 			outputFlags_ |= OutputFlags::NEAREST;
 		}
 	} else {
+#if PPSSPP_PLATFORM(SWITCH)
+		if (wantMako) {
+			verts[4] = {-1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0xFFFFFFFF};
+			verts[5] = {1.0f, -1.0f, 0.0f, 1.0f, 0.0f, 0xFFFFFFFF};
+			verts[6] = {-1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0xFFFFFFFF};
+			verts[7] = {1.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFF};
+			draw_->UpdateBuffer(vdata_, (const uint8_t *)verts, 0, sizeof(verts), Draw::UPDATE_DISCARD);
+		} else {
+			draw_->UpdateBuffer(vdata_, (const uint8_t *)verts, 0, postVertsOffset, Draw::UPDATE_DISCARD);
+		}
+#else
 		// Only need to update the first four verts, the rest are unused.
 		draw_->UpdateBuffer(vdata_, (const uint8_t *)verts, 0, postVertsOffset, Draw::UPDATE_DISCARD);
+#endif
 	}
 
 	// If we need to save the previous frame, we have to save any final pass in a framebuffer.
@@ -1020,6 +1262,137 @@ void PresentationCommon::RunPostshaderPasses(const DisplayLayoutConfig &config, 
 		draw_->BindFramebufferAsRenderTarget(postShaderFramebuffer, {Draw::RPAction::CLEAR, Draw::RPAction::DONT_CARE, Draw::RPAction::DONT_CARE}, "InterFrameBlit");
 		performShaderPass(shaderInfo, postShaderFramebuffer, postShaderPipeline, postVertsOffset);
 	}
+
+#if PPSSPP_PLATFORM(SWITCH)
+	if (wantMako) {
+		float curU0 = finalU0, curV0 = finalV0, curU1 = finalU1, curV1 = finalV1;
+		bool usedPostTmp = false;
+		if (makoWillConsumeFinalPost) {
+			const int tmpW = std::max(1, (int)std::ceil(rc_.w));
+			const int tmpH = std::max(1, (int)std::ceil(rc_.h));
+			if (EnsureMakoFramebuffer(makoPostTmp_, tmpW, tmpH, "mako_post_tmp")) {
+				const int vertOffset = postShaderPipelines_.size() == 1 ? (int)sizeof(Vertex) * 8 : postVertsOffset;
+				draw_->BindFramebufferAsRenderTarget(makoPostTmp_,
+					{Draw::RPAction::DONT_CARE, Draw::RPAction::DONT_CARE, Draw::RPAction::DONT_CARE}, "MakoFinalPost");
+				performShaderPass(&postShaderInfo_.back(), makoPostTmp_, postShaderPipelines_.back(), vertOffset);
+				makoConsumedFinalPost_ = true;
+				usedPostTmp = true;
+				curU0 = 0.0f;
+				curV0 = 0.0f;
+				curU1 = 1.0f;
+				curV1 = 1.0f;
+			}
+		}
+
+		bool usedSmaa = false;
+		if (makoCfg.smaaEnabled && EnsureMakoSmaaResources() &&
+			EnsureMakoFramebuffer(makoSmaaEdges_, lastWidth, lastHeight, "mako_smaa_edges") &&
+			EnsureMakoFramebuffer(makoSmaaWeights_, lastWidth, lastHeight, "mako_smaa_weights") &&
+			EnsureMakoFramebuffer(makoSmaaOutput_, lastWidth, lastHeight, "mako_smaa_output")) {
+			static constexpr float kZeroUB[4] = {};
+			const Draw::Viewport vp{0.0f, 0.0f, (float)lastWidth, (float)lastHeight, 0.0f, 1.0f};
+			auto bindMakoSrc = [&](int slot) {
+				if (postShaderOutput_) {
+					draw_->BindFramebufferAsTexture(postShaderOutput_, slot, Draw::Aspect::COLOR_BIT, 0);
+				} else {
+					BindSource(slot, false);
+				}
+			};
+
+			// Pass 1: Luminance edge detection.
+			draw_->BindFramebufferAsRenderTarget(makoSmaaEdges_,
+				{Draw::RPAction::DONT_CARE, Draw::RPAction::DONT_CARE, Draw::RPAction::DONT_CARE}, "MakoSMAAEdges");
+			draw_->SetViewport(vp);
+			draw_->SetScissorRect(0, 0, lastWidth, lastHeight);
+			draw_->BindPipeline(makoSmaaEdgesPipeline_);
+			draw_->UpdateDynamicUniformBuffer(kZeroUB, sizeof(kZeroUB));
+			bindMakoSrc(0);
+			draw_->BindSamplerStates(0, 1, &samplerNearest_);
+			draw_->BindVertexBuffer(vdata_, postVertsOffset);
+			draw_->Draw(4, 0);
+
+			// Pass 2: Blending weight calculation.
+			draw_->BindFramebufferAsRenderTarget(makoSmaaWeights_,
+				{Draw::RPAction::DONT_CARE, Draw::RPAction::DONT_CARE, Draw::RPAction::DONT_CARE}, "MakoSMAAWeights");
+			draw_->SetViewport(vp);
+			draw_->SetScissorRect(0, 0, lastWidth, lastHeight);
+			draw_->BindPipeline(makoSmaaWeightsPipeline_);
+			draw_->UpdateDynamicUniformBuffer(kZeroUB, sizeof(kZeroUB));
+			draw_->BindFramebufferAsTexture(makoSmaaEdges_, 0, Draw::Aspect::COLOR_BIT, 0);
+			draw_->BindTexture(1, makoSmaaAreaTex_);
+			draw_->BindTexture(2, makoSmaaSearchTex_);
+			Draw::SamplerState *weightSamplers[3] = { samplerLinear_, samplerLinear_, samplerNearest_ };
+			draw_->BindSamplerStates(0, 3, weightSamplers);
+			draw_->BindVertexBuffer(vdata_, postVertsOffset);
+			draw_->Draw(4, 0);
+
+			// Pass 3: Neighborhood blending.
+			draw_->BindFramebufferAsRenderTarget(makoSmaaOutput_,
+				{Draw::RPAction::DONT_CARE, Draw::RPAction::DONT_CARE, Draw::RPAction::DONT_CARE}, "MakoSMAABlend");
+			draw_->SetViewport(vp);
+			draw_->SetScissorRect(0, 0, lastWidth, lastHeight);
+			draw_->BindPipeline(makoSmaaBlendPipeline_);
+			draw_->UpdateDynamicUniformBuffer(kZeroUB, sizeof(kZeroUB));
+			bindMakoSrc(0);
+			draw_->BindFramebufferAsTexture(makoSmaaWeights_, 1, Draw::Aspect::COLOR_BIT, 0);
+			Draw::SamplerState *blendSamplers[2] = { samplerLinear_, samplerLinear_ };
+			draw_->BindSamplerStates(0, 2, blendSamplers);
+			draw_->BindVertexBuffer(vdata_, postVertsOffset);
+			draw_->Draw(4, 0);
+
+			postShaderOutput_ = makoSmaaOutput_;
+			usedSmaa = true;
+		}
+
+		bool usedScale = false;
+		if (makoCfg.scalerEnabled) {
+			const int srcX0 = std::clamp((int)std::lround(curU0 * lastWidth), 0, std::max(0, lastWidth - 1));
+			const int srcY0 = std::clamp((int)std::lround(curV0 * lastHeight), 0, std::max(0, lastHeight - 1));
+			const int srcW = std::clamp((int)std::lround((curU1 - curU0) * lastWidth), 1, lastWidth - srcX0);
+			const int srcH = std::clamp((int)std::lround((curV1 - curV0) * lastHeight), 1, lastHeight - srcY0);
+			const bool rotated = uvRotation == ROTATION_LOCKED_VERTICAL || uvRotation == ROTATION_LOCKED_VERTICAL180;
+			const int dstW = std::max(1, (int)std::ceil(rotated ? rc_.h : rc_.w));
+			const int dstH = std::max(1, (int)std::ceil(rotated ? rc_.w : rc_.h));
+			if ((srcW < dstW || srcH < dstH) && EnsureMakoScaleResources() &&
+				EnsureMakoFramebuffer(makoScaleOutput_, dstW, dstH, "mako_scale_output")) {
+				struct MakoScaleUB {
+					int32_t srcOffset[2];
+					int32_t srcSize[2];
+					int32_t dstSize[2];
+					float sharpness;
+					float pad0;
+				} ub{
+					{ srcX0, srcY0 },
+					{ srcW, srcH },
+					{ dstW, dstH },
+					static_cast<float>(makoCfg.scalerSharpness) * 0.01f,
+					0.0f,
+				};
+				draw_->BindFramebufferAsRenderTarget(makoScaleOutput_,
+					{Draw::RPAction::DONT_CARE, Draw::RPAction::DONT_CARE, Draw::RPAction::DONT_CARE}, "MakoScale");
+				Draw::Viewport vp{0.0f, 0.0f, (float)dstW, (float)dstH, 0.0f, 1.0f};
+				draw_->SetViewport(vp);
+				draw_->SetScissorRect(0, 0, dstW, dstH);
+				draw_->BindPipeline(makoScalePipeline_);
+				draw_->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
+				if (postShaderOutput_) {
+					draw_->BindFramebufferAsTexture(postShaderOutput_, 0, Draw::Aspect::COLOR_BIT, 0);
+				} else {
+					BindSource(0, false);
+				}
+				draw_->BindSamplerStates(0, 1, &samplerLinear_);
+				draw_->BindVertexBuffer(vdata_, postVertsOffset);
+				draw_->Draw(4, 0);
+				postShaderOutput_ = makoScaleOutput_;
+				makoScaled_ = true;
+				usedScale = true;
+			}
+		}
+		ReleaseMakoTempFramebuffers(usedScale, usedSmaa, usedPostTmp);
+	} else {
+		ReleaseMakoTempFramebuffers(false, false, false);
+	}
+#endif
 }
 
 // Uploads the active overlay image if it changed. Returns false if there's nothing to draw.
@@ -1187,7 +1560,14 @@ void PresentationCommon::CopyToOutput(const DisplayLayoutConfig &config) {
 	const bool vrStereo = UseVRStereoSource();
 
 	const bool usePostShader = usePostShader_ && !useStereo && !vrStereo && !(outputFlags_ & (OutputFlags::RB_SWIZZLE | OutputFlags::NO_POST_SHADER));
+#if PPSSPP_PLATFORM(SWITCH)
+	const bool isFinalAtOutputResolution = usePostShader && postShaderFramebuffers_.size() < postShaderPipelines_.size() && !makoConsumedFinalPost_;
+	if (makoScaled_) {
+		useNearest = true;
+	}
+#else
 	const bool isFinalAtOutputResolution = usePostShader && postShaderFramebuffers_.size() < postShaderPipelines_.size();
+#endif
 	int lastWidth = srcWidth_;
 	int lastHeight = srcHeight_;
 
@@ -1256,7 +1636,11 @@ void PresentationCommon::CopyToOutput(const DisplayLayoutConfig &config) {
 		draw_->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
 	}
 
+#if PPSSPP_PLATFORM(SWITCH)
+	draw_->BindVertexBuffer(vdata_, (makoScaled_ || makoConsumedFinalPost_) ? (int)sizeof(Vertex) * 12 : 0);
+#else
 	draw_->BindVertexBuffer(vdata_, 0);
+#endif
 
 	Draw::SamplerState *sampler = useNearest ? samplerNearest_ : samplerLinear_;
 	draw_->BindSamplerStates(0, 1, &sampler);

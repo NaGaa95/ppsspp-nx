@@ -804,6 +804,10 @@ VkResult VulkanContext::CreateDevice(int physical_device, const std::vector<cons
 		extensionsLookup_.KHR_present_mode_fifo_latest_ready = EnableDeviceExtension(VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME, 0);
 	}
 
+#if PPSSPP_PLATFORM(SWITCH) && defined(__SWITCH2__)
+	const bool lsfgFp16Extension = SwitchLSFG_WantsFp16() &&
+		EnableDeviceExtension(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, VK_API_VERSION_1_2);
+#endif
 	// Optional features
 	if (extensionsLookup_.KHR_get_physical_device_properties2 && vkGetPhysicalDeviceFeatures2) {
 		VkPhysicalDeviceFeatures2 features2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR };
@@ -956,7 +960,13 @@ VkResult VulkanContext::CreateDevice(int physical_device, const std::vector<cons
 #if PPSSPP_PLATFORM(SWITCH)
 		VkPhysicalDeviceTimelineSemaphoreFeatures lsfgTimelineFeature{};
 		void *featureChain = features2.pNext;
+#if defined(__SWITCH2__)
+		VkPhysicalDeviceShaderFloat16Int8Features lsfgFp16Feature{};
+		SwitchLSFG_PrepareDeviceFeatures(physical_devices_[physical_device_], featureChain, lsfgTimelineFeature,
+			&lsfgFp16Feature, lsfgFp16Extension);
+#else
 		SwitchLSFG_PrepareDeviceFeatures(physical_devices_[physical_device_], featureChain, lsfgTimelineFeature);
+#endif
 		features2.pNext = featureChain;
 #endif
 		if (extensionsLookup_.KHR_portability_subset) {

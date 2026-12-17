@@ -5394,14 +5394,37 @@ void Launcher::FrameGeneration(Entry *entry) {
 		return;
 	}
 	Rows("Frame Generation", [&] {
-		// LSFG's optical-flow resolutions.
+		// LSFG's optical-flow resolutions, scheduler mode, multiplier, and adaptive targets.
 		static const char *const flowNames[] = {"Quarter resolution", "Half resolution", "Full resolution"};
 		static constexpr float flowScales[] = {0.25f, 0.5f, 1.0f};
 		static constexpr auto FlowIndex = [] {
-			return g_Config.fSwitchFrameGenerationFlowScale == 1.0f ? 2 : g_Config.fSwitchFrameGenerationFlowScale == 0.5f ? 1 : 0;
+			return g_Config.fSwitchFrameGenerationFlowScale >= 1.0f ? 2 : g_Config.fSwitchFrameGenerationFlowScale >= 0.5f ? 1 : 0;
 		};
-		std::vector<Row> rows{
-			{"LSFG 2x", Toggle{g_Config.bSwitchFrameGeneration},
+		static const char *const modeNames[] = {"Fixed", "Adaptive"};
+		const int modeIndex = g_Config.iSwitchFrameGenerationMode == 0 ? 0 : 1;
+		const bool fixedMode = modeIndex == 0;
+		const int mult = std::clamp(g_Config.iSwitchFrameGenerationMultiplier, 2, 4);
+#if defined(__SWITCH2__)
+		static const char *const targetNames[] = {"Auto", "50 FPS", "60 FPS", "90 FPS", "120 FPS"};
+		static constexpr int targetValues[] = {0, 50, 60, 90, 120};
+#else
+		static const char *const targetNames[] = {"Auto", "50 FPS", "60 FPS"};
+		static constexpr int targetValues[] = {0, 50, 60};
+#endif
+		int targetIndex = 0;
+		for (int i = 0; i < (int)std::size(targetValues); ++i) {
+			if (g_Config.iSwitchFrameGenerationTargetFps == targetValues[i]) {
+				targetIndex = i;
+				break;
+			}
+		}
+		const bool installed = SwitchLSFG_DllInstalled();
+		const bool fgOn = g_Config.bSwitchFrameGeneration;
+		const int sharpness = std::clamp(g_Config.iSwitchMakoScalerSharpness, 0, 100);
+
+		std::vector<Row> rows;
+		rows.push_back(
+			{"LSFG", Toggle{fgOn},
 			 [&](int) {
 				 if (!g_Config.bSwitchFrameGeneration && !SwitchLSFG_DllInstalled()) {
 					 Message("LSFG is not ready",
@@ -5413,35 +5436,109 @@ void Launcher::FrameGeneration(Entry *entry) {
 					 g_Config.iGPUBackend = (int)GPUBackend::VULKAN;
 				 }
 			 },
-			 ResetTo(&g_Config.bSwitchFrameGeneration, false)},
-			{"Flow resolution", Stepped(flowNames[FlowIndex()]),
-			 [&](int d) { g_Config.fSwitchFrameGenerationFlowScale = flowScales[(FlowIndex() + (d < 0 ? 2 : 1)) % 3]; },
-			 ResetTo(&g_Config.fSwitchFrameGenerationFlowScale, SWITCH_LSFG_DEFAULT_FLOW_SCALE)},
-			{"Performance mode", Toggle{g_Config.bSwitchFrameGenerationPerformance},
-			 [&](int) { g_Config.bSwitchFrameGenerationPerformance = !g_Config.bSwitchFrameGenerationPerformance; },
-			 ResetTo(&g_Config.bSwitchFrameGenerationPerformance, true)},
+			 ResetTo(&g_Config.bSwitchFrameGeneration, false)});
+
+		Row dllRow{"Lossless.dll", installed ? "Installed" : "Not installed",
+			 [this](int) {
 #if defined(__SWITCH2__)
-			{"120 Hz Docked Mode", Toggle{g_Config.bSwitchFrameGeneration120Hz},
-			 [&](int) { g_Config.bSwitchFrameGeneration120Hz = !g_Config.bSwitchFrameGeneration120Hz; },
-			 ResetTo(&g_Config.bSwitchFrameGeneration120Hz, false), true,
-			 std::string(Tr("Docked, with the Drako3D renderer: frame generation switches the TV to 1440p or 1080p at 120 Hz "
-							"for 50/60 FPS games, which LSFG then doubles to 120 FPS. Off, the TV keeps its resolution (up to "
-							"4K at 60 Hz) and LSFG doubles 30 FPS games only."))},
-#endif
-			{"Lossless.dll", SwitchLSFG_DllInstalled() ? "Installed" : "Not installed",
-			 [&](int) {
-#if defined(__SWITCH2__)
-				 Message("Lossless Scaling", "Doubles 30 FPS games to 60 FPS, and 60 FPS games to 120 FPS on a 120 Hz display.\n"
+				 Message("Lossless Scaling", "Synthesizes intermediate frames (Fixed 2x-4x or Adaptive up to 120 FPS on a 120 Hz display).\n"
 											 "Place your compatible Lossless.dll in sdmc:/config/lsfg/.\nThe library is supplied "
 											 "separately.");
 #else
-				 Message("Lossless Scaling", "Doubles 30 FPS games to 60 FPS.\nPlace your compatible Lossless.dll in sdmc:/config/lsfg/.\n"
-											 "The library is supplied separately.");
+				 Message("Lossless Scaling", "Synthesizes intermediate frames (Fixed 2x-4x or Adaptive up to 60 FPS).\n"
+											 "Place your compatible Lossless.dll in sdmc:/config/lsfg/.\nThe library is supplied "
+											 "separately.");
 #endif
-			 }},
-		};
-		const bool installed = SwitchLSFG_DllInstalled();
-		rows.back().valueColor = SdlColor(SwitchUI::StatusColor(installed));
+			 }};
+		dllRow.valueColor = SdlColor(SwitchUI::StatusColor(installed));
+		rows.push_back(std::move(dllRow));
+
+		rows.push_back(
+			{"Mode", Stepped(modeNames[modeIndex]),
+			 [](int) { g_Config.iSwitchFrameGenerationMode = g_Config.iSwitchFrameGenerationMode == 0 ? 1 : 0; },
+			 ResetTo(&g_Config.iSwitchFrameGenerationMode, 1), fgOn});
+
+		if (fixedMode) {
+			rows.push_back(
+				{"Multiplier", Stepped(StringFromFormat("%dx", mult)),
+				 [](int d) {
+					 const int cur = std::clamp(g_Config.iSwitchFrameGenerationMultiplier, 2, 4);
+					 const int step = d < 0 ? -1 : 1;
+					 g_Config.iSwitchFrameGenerationMultiplier = 2 + ((cur - 2 + step + 3) % 3);
+				 },
+				 ResetTo(&g_Config.iSwitchFrameGenerationMultiplier, 2), fgOn});
+		} else {
+			rows.push_back(
+				{"Adaptive target", Stepped(targetNames[targetIndex]),
+				 [](int d) {
+					 const int n = (int)std::size(targetValues);
+					 int cur = 0;
+					 for (int i = 0; i < n; ++i) {
+						 if (g_Config.iSwitchFrameGenerationTargetFps == targetValues[i]) {
+							 cur = i;
+							 break;
+						 }
+					 }
+					 const int step = d < 0 ? -1 : 1;
+					 g_Config.iSwitchFrameGenerationTargetFps = targetValues[(cur + step + n) % n];
+				 },
+				 ResetTo(&g_Config.iSwitchFrameGenerationTargetFps, 0), fgOn});
+		}
+
+		rows.push_back(
+			{"Flow resolution", Stepped(flowNames[FlowIndex()]),
+			 [](int d) { g_Config.fSwitchFrameGenerationFlowScale = flowScales[(FlowIndex() + (d < 0 ? 2 : 1)) % 3]; },
+			 ResetTo(&g_Config.fSwitchFrameGenerationFlowScale, SWITCH_LSFG_DEFAULT_FLOW_SCALE), fgOn});
+		rows.push_back(
+			{"Performance mode", Toggle{g_Config.bSwitchFrameGenerationPerformance},
+			 [](int) { g_Config.bSwitchFrameGenerationPerformance = !g_Config.bSwitchFrameGenerationPerformance; },
+			 ResetTo(&g_Config.bSwitchFrameGenerationPerformance, true), fgOn});
+#if defined(__SWITCH2__)
+		rows.push_back(
+			{"Half-precision (FP16)", Toggle{g_Config.bSwitchFrameGenerationFp16},
+			 [](int) { g_Config.bSwitchFrameGenerationFp16 = !g_Config.bSwitchFrameGenerationFp16; },
+			 ResetTo(&g_Config.bSwitchFrameGenerationFp16, false), fgOn,
+			 std::string(Tr("Requests FP16 compute shaders on Switch 2 (Vulkan shaderFloat16 and Drako3D). "
+							"Falls back automatically to FP32 if unsupported."))});
+		rows.push_back(
+			{"120 Hz Docked Mode", Toggle{g_Config.bSwitchFrameGeneration120Hz},
+			 [](int) { g_Config.bSwitchFrameGeneration120Hz = !g_Config.bSwitchFrameGeneration120Hz; },
+			 ResetTo(&g_Config.bSwitchFrameGeneration120Hz, false), fgOn,
+			 std::string(Tr("Docked, with the Drako3D renderer: frame generation switches the TV to 1440p or 1080p at 120 Hz "
+							"for 50/60 FPS games, which LSFG then doubles to 120 FPS. Off, the TV keeps its resolution (up to "
+							"4K at 60 Hz) and LSFG doubles 30 FPS games only."))});
+#endif
+
+		Row scalerRow{"MAKO Scaler", Toggle{g_Config.bSwitchMakoScaler},
+			 [](int) { g_Config.bSwitchMakoScaler = !g_Config.bSwitchMakoScaler; },
+			 ResetTo(&g_Config.bSwitchMakoScaler, false), true,
+			 std::string(Tr("Open sharpened cubic spatial upscaler with anti-ringing (GPL-3.0-or-later). "
+							"Works on Vulkan and native Deko3D/Drako3D without Lossless.dll."))};
+		scalerRow.group = true;
+		rows.push_back(std::move(scalerRow));
+
+		rows.push_back(
+			{"MAKO Scaler sharpness", Stepped(StringFromFormat("%d%%", sharpness)),
+			 [this](int d) {
+				 const int cur = std::clamp(g_Config.iSwitchMakoScalerSharpness, 0, 100);
+				 if (d == 0) {
+					 float next = (float)cur;
+					 if (Number("MAKO Scaler sharpness", &next, 0.f, 100.f, 5.f, 50.f,
+								[](float v) { return StringFromFormat("%.0f%%", v); })) {
+						 g_Config.iSwitchMakoScalerSharpness = (int)std::round(next);
+					 }
+				 } else {
+					 g_Config.iSwitchMakoScalerSharpness = std::clamp(cur + d * 5, 0, 100);
+				 }
+			 },
+			 ResetTo(&g_Config.iSwitchMakoScalerSharpness, 50), g_Config.bSwitchMakoScaler});
+
+		rows.push_back(
+			{"MAKO SMAA", Toggle{g_Config.bSwitchMakoSMAA},
+			 [](int) { g_Config.bSwitchMakoSMAA = !g_Config.bSwitchMakoSMAA; },
+			 ResetTo(&g_Config.bSwitchMakoSMAA, false), true,
+			 std::string(Tr("Open SMAA 1x (HIGH) post-process anti-aliasing (MIT). "
+							"Works on Vulkan and native Deko3D/Drako3D without Lossless.dll."))});
 		return rows;
 	});
 	if (entry && g_Config.bSwitchFrameGeneration && g_Config.iGPUBackend != (int)GPUBackend::DEKO3D) {

@@ -4,7 +4,7 @@
 
 // Host-side SDK test double. The actual native frame generator is linked below.
 #include "Common/GPU/Deko3D/LSFGFrameGenerator.h"
-#include "Common/GPU/Deko3D/LSFGFramePacer.h"
+#include "Common/GPU/SwitchLSFGScheduler.h"
 #include "Common/GPU/Deko3D/LSFGShaders.h"
 #include <lsfg/common/cache_store.hpp>
 #include <algorithm>
@@ -100,33 +100,39 @@ Deko3DLSFG::Services Services() {
 	return result;
 }
 void TestPacing() {
-	Deko3DLSFG::FramePacer pacing;
-	uint64_t now = 1;
+	SwitchLSFGScheduler pacing;
+	SwitchLSFGSchedulerConfig cfg;
+	cfg.mode = SwitchLSFGMode::Adaptive;
+	cfg.displayRefreshHz = 60;
+	pacing.Configure(cfg);
+	double now = 1.0;
 	for (int i = 0; i < 40; ++i) {
-		auto result = pacing.Observe(now += 33'333'333, true, true);
-		if (i >= 8) {
-			assert(result.generate && !result.highRate);
+		auto result = pacing.Evaluate(now += 1.0 / 30.0, true, true, 0, false);
+		if (i >= 3) {
+			assert(result.count == 1 && !result.highRatePassthrough);
 		}
 	}
-	assert(pacing.Observe(now += 1'000'000'000, true, true).reset);
-	assert(!pacing.Observe(now += 33'333'333, false, true).generate);
+	assert(pacing.Evaluate(now += 1.0, true, true, 0, false).resetHistory);
+	assert(pacing.Evaluate(now += 1.0 / 30.0, false, true, 0, false).count == 0);
 	pacing.Reset();
 	for (int i = 0; i < 40; ++i) {
-		auto result = pacing.Observe(now += 16'666'667, true, true);
-		assert(!result.generate);
-		if (i >= 8) {
-			assert(result.highRate);
+		auto result = pacing.Evaluate(now += 1.0 / 60.0, true, true, 0, false);
+		assert(result.count == 0);
+		if (i >= 5) {
+			assert(result.highRatePassthrough);
 		}
 	}
+	bool resumed = false;
 	for (int i = 0; i < 16; ++i) {
-		auto result = pacing.Observe(now += 33'333'333, true, true);
-		assert(result.generate == (i == 15));
+		auto result = pacing.Evaluate(now += 1.0 / 30.0, true, true, 0, false);
+		resumed = resumed || result.count > 0;
 	}
+	assert(resumed);
 	pacing.Reset();
 	for (int i = 0; i < 20; ++i) {
-		assert(!pacing.Observe(now += 33'333'333, true, false).generate);
+		assert(pacing.Evaluate(now += 1.0 / 30.0, true, false, 0, false).count == 0);
 	}
-	assert(pacing.Observe(now += 33'333'333, true, true).generate);
+	assert(pacing.Evaluate(now += 1.0 / 30.0, true, true, 0, false).count == 0);
 }
 } // namespace
 
@@ -245,7 +251,7 @@ int main(int argc, char **argv) {
 	TestPacing();
 	std::atomic<bool> cancel{false};
 	for (bool performance : {true, false}) {
-		const auto prepared = Deko3DLSFG::PrepareShaders(performance, cancel, argv[1], argv[2]);
+		const auto prepared = Deko3DLSFG::PrepareShaders(performance, false, cancel, argv[1], argv[2]);
 		if (!prepared.error.empty()) {
 			fprintf(stderr, "%s\n", prepared.error.c_str());
 			return 1;
@@ -254,14 +260,14 @@ int main(int argc, char **argv) {
 		assert(lsfg::succeeded(lsfg::cache::read(prepared.directory, cache)) && cache.passes.size() == 25);
 		const auto manifest = std::filesystem::path(prepared.directory) / "manifest.bin";
 		const auto modified = std::filesystem::last_write_time(manifest);
-		assert(Deko3DLSFG::PrepareShaders(performance, cancel, argv[1], argv[2]).error.empty());
+		assert(Deko3DLSFG::PrepareShaders(performance, false, cancel, argv[1], argv[2]).error.empty());
 		assert(std::filesystem::last_write_time(manifest) == modified);
 		for (unsigned flow : {4U, 2U}) {
 			for (const auto size : {std::pair{1280u, 720u}, {1920u, 1080u}}) {
 				allocations = failAllocation = dispatches = 0;
 				command = {};
 				auto generator =
-					Deko3DLSFG::CreateFrameGenerator(Services(), {performance, flow}, prepared.directory, size.first, size.second);
+					Deko3DLSFG::CreateFrameGenerator(Services(), {performance, flow, 1, false}, prepared.directory, size.first, size.second);
 				assert(generator && !generator->Failed());
 				const auto initialAllocations = allocations;
 				assert(initialAllocations <= 4 && liveBytes < 128 * 1024 * 1024);
@@ -270,16 +276,16 @@ int main(int argc, char **argv) {
 				gpuBusy = true;
 				unsigned generated = 0;
 				for (int frame = 0; frame < 16; ++frame) {
-					generated += generator->Generate(reinterpret_cast<DkCmdBuf>(1), source, size.first, size.second);
+					generated += generator->Generate(reinterpret_cast<DkCmdBuf>(1), source, size.first, size.second, nullptr, 1);
 				}
 				assert(generated > 0 && dispatches > 0 && allocations == initialAllocations);
 				assert(generator->GeneratedImage());
 				const auto output = Read<Image>(generator->GeneratedImage());
 				assert(output.layout.width == size.first && output.layout.height == size.second);
 				generator->Reset();
-				assert(!generator->Generate(reinterpret_cast<DkCmdBuf>(1), source, size.first, size.second));
+				assert(!generator->Generate(reinterpret_cast<DkCmdBuf>(1), source, size.first, size.second, nullptr, 1));
 				assert(allocations == initialAllocations);
-				assert(!generator->Generate(reinterpret_cast<DkCmdBuf>(1), source, size.first + 1, size.second) && generator->Failed());
+				assert(!generator->Generate(reinterpret_cast<DkCmdBuf>(1), source, size.first + 1, size.second, nullptr, 1) && generator->Failed());
 				generator.reset();
 				assert(retired.size() == initialAllocations && liveBytes > 0);
 				Drain();
@@ -290,17 +296,17 @@ int main(int argc, char **argv) {
 		for (unsigned failure = 1; failure <= 4; ++failure) {
 			allocations = 0;
 			failAllocation = failure;
-			auto generator = Deko3DLSFG::CreateFrameGenerator(Services(), {performance, 4}, prepared.directory, 1280, 720);
+			auto generator = Deko3DLSFG::CreateFrameGenerator(Services(), {performance, 4, 1, false}, prepared.directory, 1280, 720);
 			assert((generator == nullptr) == (allocations >= failure));
 			generator.reset();
 			Drain();
 		}
 		allocations = failAllocation = 0;
-		assert(!Deko3DLSFG::CreateFrameGenerator(Services(), {performance, 2}, prepared.directory, 8192, 8192));
+		assert(!Deko3DLSFG::CreateFrameGenerator(Services(), {performance, 2, 1, false}, prepared.directory, 8192, 8192));
 		Drain();
 	}
 	cancel = true;
-	assert(Deko3DLSFG::PrepareShaders(true, cancel, argv[1], argv[2]).cancelled);
+	assert(Deko3DLSFG::PrepareShaders(true, false, cancel, argv[1], argv[2]).cancelled);
 	printf("Native LSFG checks passed: real DLL shaders, warm caches, pacing, descriptors, image hazards, "
 		   "no per-frame allocation, retirement, allocation failures, memory budget, cancellation. Peak fake GPU bytes=%zu\n",
 		   peakBytes);

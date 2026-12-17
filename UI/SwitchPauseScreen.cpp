@@ -44,6 +44,8 @@
 #include "UI/MainScreen.h"
 #include "UI/PauseScreen.h"
 #include "UI/RetroAchievementScreens.h"
+#include "UI/SettingsPage.h"
+#include "UI/Settings/MainSettingsPages.h"
 #include "UI/SwitchGameInfoScreen.h"
 #include "UI/SwitchQuickMenu.h"
 #include "UI/TouchControlLayoutScreen.h"
@@ -59,6 +61,40 @@ using SwitchUI::Text;
 static bool IsFrameDump() {
 	return PSP_CoreParameter().fileType == IdentifiedFileType::PPSSPP_GE_DUMP;
 }
+
+class SwitchFrameGenOverlayScreen : public UIBaseDialogScreen, public SettingsPageHost {
+public:
+	explicit SwitchFrameGenOverlayScreen(const Path &gamePath) : UIBaseDialogScreen(gamePath) {}
+	~SwitchFrameGenOverlayScreen() override {
+		g_Config.Save("SwitchFrameGenOverlayScreen");
+	}
+	const char *tag() const override { return "SwitchFrameGen"; }
+	bool isTransparent() const override { return true; }
+	Margins RootMargins() const override { return Margins(0); }
+	ViewLayoutMode LayoutMode() const override { return ViewLayoutMode::ApplyInsets; }
+	bool ReserveHiddenNavBar() const override { return true; }
+	bool LimitContentArea() const override { return false; }
+
+	ScreenManager *PageScreenManager() override { return screenManager(); }
+	int PageRequesterToken() override { return GetRequesterToken(); }
+	void RecreatePageViews() override { RecreateViews(); }
+	const Path &PageGamePath() const override { return gamePath_; }
+	void RestartOrDo(std::function<void()> otherwise) override {
+		if (otherwise)
+			otherwise();
+	}
+
+protected:
+	void CreateViews() override {
+		EnableFocusMovement(true);
+		AnchorLayout *root = new AnchorLayout(new LayoutParams(FILL_PARENT, FILL_PARENT));
+		root_ = root;
+		const SwitchUI::OverlayPage overlay = SwitchUI::CreateOverlayPage(this, root, Text("Frame Generation", I18NCat::GRAPHICS));
+		SettingsPage page(I18NCat::GRAPHICS, this);
+		BuildSwitchFrameGenPage(&page);
+		CreateSettingViews(page, overlay.list, screenManager());
+	}
+};
 
 static bool SaveStatesAllowed() {
 	if (Achievements::HardcoreModeActive() && !g_Config.bAchievementsSaveStateInHardcoreMode) {
@@ -220,14 +256,32 @@ std::vector<MenuItem> GamePauseScreen::CreateMenuItems() {
 		});
 	}
 
-	if (g_Config.bSwitchFrameGeneration &&
-		(g_Config.iGPUBackend == (int)GPUBackend::VULKAN || g_Config.iGPUBackend == (int)GPUBackend::DEKO3D)) {
-		MenuItem &item = add("I_QM_FRAMES", SwitchUI::GREEN, Text("Frame Generation", I18NCat::GRAPHICS), [] {
-			SwitchLSFG_RequestEnabled(!SwitchLSFG_IsEnabled());
+	if (g_Config.iGPUBackend == (int)GPUBackend::VULKAN || g_Config.iGPUBackend == (int)GPUBackend::DEKO3D) {
+		MenuItem &item = add("I_QM_FRAMES", SwitchUI::GREEN, Text("Frame Generation", I18NCat::GRAPHICS), [this] {
+			screenManager()->push(new SwitchFrameGenOverlayScreen(gamePath_));
 		});
 		item.toggled = [] { return SwitchLSFG_IsEnabled(); };
-		item.detail = [onOff] { return onOff(SwitchLSFG_IsEnabled()); };
-		item.enabled = [this] { return !bootPending_ && (SwitchLSFG_IsEnabled() || SwitchLSFG_IsAvailable()); };
+		item.detail = []() -> std::string {
+			if (SwitchLSFG_IsEnabled()) {
+				if (SwitchLSFG_IsPreparing())
+					return std::string(Text("Preparing"));
+				if (SwitchLSFG_IsHighRatePassthrough())
+					return std::string(Text("Native"));
+				if (SwitchLSFG_GetMode() == SwitchLSFGMode::Fixed)
+					return StringFromFormat("Fixed %ux", SwitchLSFG_GetMultiplier());
+				const uint32_t target = SwitchLSFG_GetTargetFps();
+				return target > 0u ? StringFromFormat("Adaptive %u", target) : std::string(Text("Adaptive"));
+			}
+			const SwitchMakoPostConfig mako = SwitchLSFG_GetMakoPostConfig();
+			if (mako.scalerEnabled && mako.smaaEnabled)
+				return "Scaler + SMAA";
+			if (mako.scalerEnabled)
+				return "MAKO Scaler";
+			if (mako.smaaEnabled)
+				return "MAKO SMAA";
+			return std::string(Text("Off"));
+		};
+		item.enabled = [this] { return !bootPending_; };
 	}
 
 	if (SwitchGameShare::Active()) {

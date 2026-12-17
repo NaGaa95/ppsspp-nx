@@ -206,10 +206,17 @@ static std::string g_switchExecutablePath;
 static std::string g_switchBootParams;
 
 // Frame generation as the game about to boot has it, which its own config can decide.
-static bool SwitchBootGameFrameGeneration() {
+static bool SwitchBootGameFrameGeneration(bool *outFp16 = nullptr) {
 	extern Path boot_filename;
 	bool enabled = g_Config.bSwitchFrameGeneration;
+#if defined(__SWITCH2__)
+	bool fp16 = g_Config.bSwitchFrameGenerationFp16;
+#else
+	bool fp16 = false;
+#endif
 	if (boot_filename.empty()) {
+		if (outFp16)
+			*outFp16 = fp16;
 		return enabled;
 	}
 	if (!g_gameInfoCache) {
@@ -223,6 +230,11 @@ static bool SwitchBootGameFrameGeneration() {
 		id = info->id;
 	}
 	g_Config.ReadGameConfigBool(id, "Graphics", "SwitchFrameGeneration", &enabled);
+#if defined(__SWITCH2__)
+	g_Config.ReadGameConfigBool(id, "Graphics", "SwitchFrameGenerationFp16", &fp16);
+#endif
+	if (outFp16)
+		*outFp16 = fp16;
 	return enabled;
 }
 
@@ -2750,10 +2762,11 @@ int main(int argc, char *argv[]) {
 	const bool deko3d = g_Config.iGPUBackend == (int)GPUBackend::DEKO3D;
 	// Vulkan decides when it creates its device, and pays all session (NVK without constant buffers, two more
 	// swapchain images, FIFO): only for a game that has frame generation on.
+	bool bootFp16 = false;
 	const bool vulkanFrameGeneration = g_Config.iGPUBackend == (int)GPUBackend::VULKAN &&
-		SwitchLSFG_DllInstalled() && SwitchBootGameFrameGeneration();
+		SwitchLSFG_DllInstalled() && SwitchBootGameFrameGeneration(&bootFp16);
 	SwitchLSFG_Configure(deko3d || vulkanFrameGeneration, g_Config.fSwitchFrameGenerationFlowScale,
-						 g_Config.bSwitchFrameGenerationPerformance, deko3d);
+						 g_Config.bSwitchFrameGenerationPerformance, deko3d, bootFp16);
 	SwitchLibrary::Initialize();
 	if (!forwarderLaunchError.empty())
 		g_OSD.Show(OSDType::MESSAGE_ERROR, "Could not launch game", forwarderLaunchError, 8.0f);

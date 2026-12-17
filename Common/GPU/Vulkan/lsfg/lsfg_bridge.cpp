@@ -46,16 +46,22 @@ VkImageMemoryBarrier imageBarrier(VkImage image,
     };
 }
 
+constexpr uint32_t kMaxGeneratedFrames = 3;
+
 struct FrameSlot {
     explicit FrameSlot(const vk::Vulkan& vulkan)
-        : frame(vulkan), restore(vulkan), completion(vulkan), acquired(vulkan),
-          generated(vulkan), original(vulkan) {}
+        : frame(vulkan),
+          extra{vk::CommandBuffer(vulkan), vk::CommandBuffer(vulkan), vk::CommandBuffer(vulkan)},
+          completion(vulkan),
+          acquired{vk::Semaphore(vulkan), vk::Semaphore(vulkan), vk::Semaphore(vulkan)},
+          generated{vk::Semaphore(vulkan), vk::Semaphore(vulkan), vk::Semaphore(vulkan)},
+          original(vulkan) {}
 
     vk::CommandBuffer frame;
-    vk::CommandBuffer restore;
+    std::array<vk::CommandBuffer, kMaxGeneratedFrames> extra;
     vk::Fence completion;
-    vk::Semaphore acquired;
-    vk::Semaphore generated;
+    std::array<vk::Semaphore, kMaxGeneratedFrames> acquired;
+    std::array<vk::Semaphore, kMaxGeneratedFrames> generated;
     vk::Semaphore original;
     bool pending{};
 };
@@ -70,7 +76,8 @@ struct LsfgNxRuntime {
                 !info.get_instance_proc_addr || !info.swapchain ||
                 !info.swapchain_images || !info.swapchain_image_count ||
                 !info.extent.width || !info.extent.height ||
-                !info.shader_dll_path || !*info.shader_dll_path)
+                !info.shader_dll_path || !*info.shader_dll_path ||
+                !info.pipeline_cache_path || !*info.pipeline_cache_path)
             throw std::runtime_error("incomplete LSFG create info");
 
         g_ppssppLsfgGetInstanceProcAddr = info.get_instance_proc_addr;
@@ -82,6 +89,10 @@ struct LsfgNxRuntime {
         if (!std::isfinite(flowScale) || flowScale < 0.125F || flowScale > 1.0F)
             flowScale = 0.25F;
 
+        const uint32_t genCapacity = std::clamp<uint32_t>(
+            info.max_generated_frames ? info.max_generated_frames : 1u, 1u, kMaxGeneratedFrames);
+        maxGeneratedFrames = genCapacity;
+
         const lsfgvk::backend::BorrowedDevice borrowed{
             .instance = info.instance,
             .physicalDevice = info.physical_device,
@@ -89,15 +100,15 @@ struct LsfgNxRuntime {
             .queueFamilyIndex = info.queue_family_index,
             .queue = info.queue,
             .getInstanceProcAddr = info.get_instance_proc_addr,
-            .pipelineCachePath = std::filesystem::path(
-                "/switch/ppsspp-nx/cache/lsfg-vk-pipeline-cache.bin")
+            .pipelineCachePath = std::filesystem::path(info.pipeline_cache_path),
+            .fp16 = info.allow_fp16
         };
 
         backend = std::make_unique<lsfgvk::backend::Instance>(
-            borrowed, std::filesystem::path(info.shader_dll_path), false);
+            borrowed, std::filesystem::path(info.shader_dll_path), info.allow_fp16);
         context = &backend->openLocalContext(
             extent.width, extent.height,
-            false, 1.0F / flowScale, info.performance_mode, 1,
+            false, 1.0F / flowScale, info.performance_mode, genCapacity,
             VK_QUEUE_FAMILY_IGNORED);
         vulkan = &backend->vulkan();
 
@@ -127,7 +138,11 @@ struct LsfgNxRuntime {
 		historyWarmup = 2;
 	}
 
-	VkResult present(VkQueue queue, const VkPresentInfoKHR& info) {
+	VkResult present(VkQueue queue, const VkPresentInfoKHR& info,
+            const float* timestamps, uint32_t generatedCount,
+            uint32_t* outGeneratedPresented) {
+        if (outGeneratedPresented)
+            *outGeneratedPresented = 0;
         if (queue != vulkan->queue())
             throw std::runtime_error("present queue differs from borrowed LSFG queue");
         if (info.swapchainCount != 1 || info.pSwapchains[0] != swapchain)
@@ -166,10 +181,15 @@ struct LsfgNxRuntime {
                 queue, info, originalImageIndex, slot.original.handle(), true);
 		}
 
-		backend->recordFrame(*context, slot.frame);
+		const uint32_t activeCount = historyWarmup
+			? 0u
+			: std::min<uint32_t>(generatedCount, maxGeneratedFrames);
 
-		if (historyWarmup) {
-			--historyWarmup;
+		backend->recordFrame(*context, slot.frame, timestamps, activeCount);
+
+		if (historyWarmup || activeCount == 0u) {
+			if (historyWarmup)
+				--historyWarmup;
 			slot.frame.end(*vulkan);
 			slot.frame.submit(*vulkan, std::move(applicationWaits), VK_NULL_HANDLE, 0, {slot.original.handle()}, VK_NULL_HANDLE, 0,
 							  slot.completion.handle());
@@ -180,22 +200,61 @@ struct LsfgNxRuntime {
 		}
 
 		recordOutput(slot.frame, backend->destinationImage(*context, 0),
-            swapchainImages.at(originalImageIndex));
+            swapchainImages.at(originalImageIndex), false);
         slot.frame.end(*vulkan);
         slot.frame.submit(*vulkan,
             std::move(applicationWaits), VK_NULL_HANDLE, 0,
-            {slot.generated.handle()}, VK_NULL_HANDLE, 0);
+            {slot.generated.at(0).handle()}, VK_NULL_HANDLE, 0);
         sourceInitialized.at(sourceIndex) = true;
 
-        const VkResult generatedResult = presentGenerated(
-            queue, info, originalImageIndex, slot.generated.handle());
-        if (generatedResult != VK_SUCCESS && generatedResult != VK_SUBOPTIMAL_KHR)
-            return generatedResult;
+        const VkResult firstGenResult = presentGenerated(
+            queue, info, originalImageIndex, slot.generated.at(0).handle());
+        if (firstGenResult != VK_SUCCESS && firstGenResult != VK_SUBOPTIMAL_KHR) {
+            ++realFrameIndex;
+            return firstGenResult;
+        }
+        uint32_t presentedGen = 1u;
 
+        // Present any additional generated frames (indices 1..activeCount-1) for 3x / 4x / adaptive.
+        for (uint32_t g = 1u; g < activeCount; ++g) {
+            uint32_t genImageIndex{};
+            const VkResult acqRes = vulkan->df().AcquireNextImageKHR(
+                vulkan->dev(), swapchain, UINT64_MAX,
+                slot.acquired.at(g - 1u).handle(), VK_NULL_HANDLE, &genImageIndex);
+            if (acqRes != VK_SUCCESS && acqRes != VK_SUBOPTIMAL_KHR) {
+                throw std::runtime_error("vkAcquireNextImageKHR for extra generated frame failed: " +
+                    std::to_string(acqRes));
+            }
+            if (genImageIndex >= swapchainImages.size())
+                throw std::runtime_error("acquired generated-frame image index out of range");
+
+            auto& cmd = slot.extra.at(g - 1u);
+            cmd.begin(*vulkan);
+            recordOutput(cmd, backend->destinationImage(*context, g),
+                swapchainImages.at(genImageIndex), true);
+            cmd.end(*vulkan);
+            cmd.submit(*vulkan,
+                {slot.acquired.at(g - 1u).handle()}, VK_NULL_HANDLE, 0,
+                {slot.generated.at(g).handle()}, VK_NULL_HANDLE, 0);
+
+            const VkResult genRes = presentGenerated(
+                queue, info, genImageIndex, slot.generated.at(g).handle());
+            if (genRes != VK_SUCCESS && genRes != VK_SUBOPTIMAL_KHR) {
+                if (outGeneratedPresented)
+                    *outGeneratedPresented = presentedGen;
+                ++realFrameIndex;
+                return genRes;
+            }
+            ++presentedGen;
+        }
+        if (outGeneratedPresented)
+            *outGeneratedPresented = presentedGen;
+
+        const uint32_t finalSlotIdx = activeCount - 1u;
         uint32_t restoredImageIndex{};
         const VkResult acquireResult = vulkan->df().AcquireNextImageKHR(
             vulkan->dev(), swapchain, UINT64_MAX,
-            slot.acquired.handle(), VK_NULL_HANDLE, &restoredImageIndex);
+            slot.acquired.at(finalSlotIdx).handle(), VK_NULL_HANDLE, &restoredImageIndex);
         if (acquireResult != VK_SUCCESS && acquireResult != VK_SUBOPTIMAL_KHR) {
             throw std::runtime_error("vkAcquireNextImageKHR after generated present failed: " +
                 std::to_string(acquireResult));
@@ -203,11 +262,12 @@ struct LsfgNxRuntime {
         if (restoredImageIndex >= swapchainImages.size())
             throw std::runtime_error("acquired original-frame image index out of range");
 
-        slot.restore.begin(*vulkan);
-        recordOriginal(slot.restore, sourceImage, swapchainImages.at(restoredImageIndex));
-        slot.restore.end(*vulkan);
-        slot.restore.submit(*vulkan,
-            {slot.acquired.handle()}, VK_NULL_HANDLE, 0,
+        auto& restoreCmd = slot.extra.at(finalSlotIdx);
+        restoreCmd.begin(*vulkan);
+        recordOriginal(restoreCmd, sourceImage, swapchainImages.at(restoredImageIndex));
+        restoreCmd.end(*vulkan);
+        restoreCmd.submit(*vulkan,
+            {slot.acquired.at(finalSlotIdx).handle()}, VK_NULL_HANDLE, 0,
             {slot.original.handle()}, VK_NULL_HANDLE, 0,
             slot.completion.handle());
         slot.pending = true;
@@ -255,15 +315,17 @@ private:
     }
 
     void recordOutput(const vk::CommandBuffer& command, VkImage generatedImage,
-            VkImage swapchainImage) const {
+            VkImage swapchainImage, bool freshSwapchainImage) const {
         command.copyImage(*vulkan,
             {
                 imageBarrier(generatedImage,
                     VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                     VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
                 imageBarrier(swapchainImage,
-                    VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                    freshSwapchainImage ? 0 : VK_ACCESS_MEMORY_READ_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT,
+                    freshSwapchainImage ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
             },
             {generatedImage, swapchainImage}, extent,
             {
@@ -330,6 +392,7 @@ private:
 
     std::array<bool, 2> sourceInitialized{false, false};
 	uint64_t realFrameIndex{1};
+	uint32_t maxGeneratedFrames{1};
 	bool historyValid = false;
 	unsigned historyWarmup = 0;
 	size_t slotCursor{};
@@ -357,7 +420,11 @@ extern "C" void lsfg_nx_reset_history(LsfgNxRuntime *runtime) {
 }
 
 extern "C" bool lsfg_nx_present(LsfgNxRuntime *runtime, VkQueue queue,
-        const VkPresentInfoKHR *presentInfo, VkResult *result) {
+        const VkPresentInfoKHR *presentInfo,
+        const float *timestamps, uint32_t generatedCount,
+        uint32_t *outGeneratedPresented, VkResult *result) {
+    if (outGeneratedPresented)
+        *outGeneratedPresented = 0;
     if (!runtime || !presentInfo || !result ||
             presentInfo->swapchainCount != 1 || !presentInfo->pSwapchains ||
             !presentInfo->pImageIndices ||
@@ -365,7 +432,7 @@ extern "C" bool lsfg_nx_present(LsfgNxRuntime *runtime, VkQueue queue,
         return false;
 
     try {
-        *result = runtime->present(queue, *presentInfo);
+        *result = runtime->present(queue, *presentInfo, timestamps, generatedCount, outGeneratedPresented);
         return true;
     } catch (...) {
     }

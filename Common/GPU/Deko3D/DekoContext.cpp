@@ -36,8 +36,8 @@
 #include "Common/GPU/Deko3D/ShaderCompiler.h"
 #include "Common/GPU/Deko3D/ShaderDiskCache.h"
 #include "Common/GPU/Deko3D/LSFGFrameGenerator.h"
-#include "Common/GPU/Deko3D/LSFGFramePacer.h"
 #include "Common/GPU/Deko3D/LSFGShaders.h"
+#include "Common/GPU/SwitchLSFGScheduler.h"
 #include "Common/GPU/Vulkan/SwitchLSFG.h"
 #include "Common/GPU/Vulkan/VulkanContext.h"
 #include "Common/Log.h"
@@ -493,17 +493,25 @@ private:
 	AutoRef<Image> generatedDisplay_;
 	const DkImage *generatedInput_ = nullptr;
 	std::unique_ptr<Deko3DLSFG::FrameGenerator> frameGenerator_;
-	Deko3DLSFG::FramePacer framePacer_;
+	SwitchLSFGScheduler frameScheduler_;
 	Deko3DLSFG::Config frameGenerationConfig_;
 	SwitchLSFGDekoState frameGenerationState_;
 	bool highRefreshRequested_ = false;
+	struct PreparedShaderCacheEntry {
+		std::string directory;
+		bool usedFp16 = false;
+	};
+	PreparedShaderCacheEntry frameShaderCache_[4]; // (performance ? 1 : 0) | (fp16 ? 2 : 0)
+	bool framePreparationAttempted_[4]{};
 	std::future<Deko3DLSFG::PreparedShaders> framePreparation_;
 	// (made with the first shader, under CreateNativeShader's lock)
 	std::unique_ptr<Deko3DShaderDiskCache> shaderDiskCache_;
 	std::thread framePreparationThread_, compilerWarmup_;
 	std::shared_ptr<std::atomic<bool>> framePreparationCancel_;
 	std::string frameShaderDirectory_;
+	bool framePreparedFp16_ = false, framePreparationFp16_ = false;
 	bool framePreparationPerformance_ = true, framePreparationStarted_ = false, frameGenerationFailed_ = false;
+	uint64_t lastUniqueFrameSeq_ = 0;
 	bool initialized_ = false;
 	bool displayUsed_ = false;
 	int frameGenerationDecision_ = -1;
@@ -945,7 +953,7 @@ void Context::StopThreads() {
 	// The common framebuffer manager brackets render-resolution changes with these hooks.
 	ResetRenderBindings();
 	Wait();
-	framePacer_.Reset();
+	frameScheduler_.Reset();
 	if (frameGenerator_) {
 		frameGenerator_->Reset();
 	}
@@ -975,9 +983,30 @@ bool Context::ReportQueueFault(const char *operation) {
 
 void Context::UpdateFrameGeneration() {
 	const auto state = SwitchLSFG_PollDeko();
-	const Deko3DLSFG::Config config{state.performance, state.flowScale == 1.f ? 1u : state.flowScale == .5f ? 2u : 4u};
-	const bool qualityChanged = config.performance != frameGenerationConfig_.performance;
-	const bool changed = qualityChanged || config.flowDenominator != frameGenerationConfig_.flowDenominator ||
+	SwitchLSFGSchedulerConfig schedCfg;
+	schedCfg.mode = state.mode;
+	schedCfg.multiplier = state.multiplier;
+	schedCfg.targetFps = state.targetFps;
+#if defined(__SWITCH2__)
+	schedCfg.displayRefreshHz = static_cast<uint32_t>(std::max(60, nx2DisplayRefreshRate()));
+	const bool requestFp16 = state.fp16;
+#else
+	schedCfg.displayRefreshHz = 60u;
+	const bool requestFp16 = false;
+#endif
+	frameScheduler_.Configure(schedCfg);
+
+	Deko3DLSFG::Config config;
+	config.performance = state.performance;
+	config.flowDenominator = state.flowScale >= 1.f ? 1u : state.flowScale >= .5f ? 2u : 4u;
+	config.generatedFrames = SwitchLSFGScheduler::RequiredGeneratedCapacity(schedCfg);
+	config.useFp16 = framePreparedFp16_;
+
+	const uint32_t shaderSlot = (config.performance ? 1u : 0u) | (requestFp16 ? 2u : 0u);
+	const bool shaderOptsChanged =
+		config.performance != frameGenerationConfig_.performance || requestFp16 != frameGenerationState_.fp16;
+	const bool changed = shaderOptsChanged || config.flowDenominator != frameGenerationConfig_.flowDenominator ||
+						 config.generatedFrames != frameGenerationConfig_.generatedFrames ||
 						 state.enabled != frameGenerationState_.enabled;
 	const bool speedChanged = state.speedControlState != frameGenerationState_.speedControlState;
 	if (changed || frameGenerationFailed_) {
@@ -985,7 +1014,7 @@ void Context::UpdateFrameGeneration() {
 			ResetRenderBindings();
 			Wait();
 			if (ReportQueueFault("LSFG resource change")) {
-				SwitchLSFG_SetDekoStatus(false, false);
+				SwitchLSFG_SetDekoStatus(false, false, false);
 				return;
 			}
 			frameGenerator_.reset();
@@ -995,26 +1024,32 @@ void Context::UpdateFrameGeneration() {
 		}
 	}
 	if (changed) {
-		framePacer_.Reset();
+		frameScheduler_.Reset();
 		frameGenerationDecision_ = -1;
 		frameGenerationFailed_ = false;
+		if (state.enabled) {
+			framePreparationAttempted_[shaderSlot] = false;
+		}
 	}
-	if (qualityChanged || !state.enabled) {
-		if (framePreparationCancel_) {
+	if (shaderOptsChanged) {
+		if (framePreparationCancel_ &&
+			(framePreparationPerformance_ != config.performance || framePreparationFp16_ != requestFp16)) {
 			framePreparationCancel_->store(true, std::memory_order_release);
 		}
-		framePreparationStarted_ = false;
-		if (qualityChanged) {
-			frameShaderDirectory_.clear();
-		}
+		frameShaderDirectory_.clear();
+		framePreparedFp16_ = false;
+		config.useFp16 = false;
 	}
 	frameGenerationConfig_ = config;
 	frameGenerationState_ = state;
+	frameGenerationState_.fp16 = requestFp16;
 	if (state.resetSession || speedChanged) {
-		framePacer_.Reset();
+		frameScheduler_.Reset();
 		frameGenerationDecision_ = -1;
 		if (state.resetSession) {
 			frameGenerationFailed_ = false;
+			framePreparationAttempted_[shaderSlot] = false;
+			lastUniqueFrameSeq_ = 0;
 		}
 		if (frameGenerator_) {
 			frameGenerator_->Reset();
@@ -1024,31 +1059,53 @@ void Context::UpdateFrameGeneration() {
 		framePreparationThread_.join();
 		auto prepared = framePreparation_.get();
 		framePreparationCancel_.reset();
-		if (!prepared.cancelled && framePreparationPerformance_ == config.performance) {
+		framePreparationStarted_ = false;
+		const uint32_t finishedSlot = (framePreparationPerformance_ ? 1u : 0u) | (framePreparationFp16_ ? 2u : 0u);
+		if (!prepared.cancelled) {
 			if (prepared.error.empty()) {
-				frameShaderDirectory_ = std::move(prepared.directory);
-			} else if (state.enabled) {
-				frameGenerationFailed_ = true;
-				ERROR_LOG(Log::G3D, "LSFG shader preparation failed: %s", prepared.error.c_str());
+				frameShaderCache_[finishedSlot].directory = std::move(prepared.directory);
+				frameShaderCache_[finishedSlot].usedFp16 = prepared.usedFp16;
+				framePreparationAttempted_[finishedSlot] = false;
+				INFO_LOG(Log::G3D, "LSFG shaders ready in %s (%s, cache %s, dll+sha256=%ums, %s=%ums)",
+						 frameShaderCache_[finishedSlot].directory.c_str(), prepared.usedFp16 ? "fp16" : "fp32",
+						 prepared.cacheHit ? "HIT" : "MISS", prepared.readHashMs,
+						 prepared.cacheHit ? "load" : "compile", prepared.prepareMs);
+			} else {
+				framePreparationAttempted_[finishedSlot] = true;
+				if (state.enabled && framePreparationPerformance_ == config.performance &&
+					framePreparationFp16_ == requestFp16) {
+					frameGenerationFailed_ = true;
+					ERROR_LOG(Log::G3D, "LSFG shader preparation failed: %s", prepared.error.c_str());
+				}
 			}
 		}
 	}
-	if (!state.enabled || frameGenerationFailed_) {
-		SwitchLSFG_SetDekoStatus(!frameGenerationFailed_, false);
-		return;
+	if (frameShaderDirectory_.empty() && !frameShaderCache_[shaderSlot].directory.empty()) {
+		frameShaderDirectory_ = frameShaderCache_[shaderSlot].directory;
+		framePreparedFp16_ = frameShaderCache_[shaderSlot].usedFp16;
+		config.useFp16 = framePreparedFp16_;
+		frameGenerationConfig_.useFp16 = framePreparedFp16_;
 	}
-	if (!framePreparationStarted_ && frameShaderDirectory_.empty() && !framePreparation_.valid()) {
+	// Pre-warm shaders in the background as soon as LSFG is prepared so toggling in-game is instant.
+	if (!framePreparation_.valid() && frameShaderDirectory_.empty() && !frameGenerationFailed_ &&
+		!framePreparationAttempted_[shaderSlot] && (state.enabled || SwitchLSFG_IsPrepared())) {
 		framePreparationStarted_ = true;
 		framePreparationPerformance_ = config.performance;
+		framePreparationFp16_ = requestFp16;
 		framePreparationCancel_ = std::make_shared<std::atomic<bool>>(false);
 		auto task = std::make_shared<std::packaged_task<Deko3DLSFG::PreparedShaders()>>(
-			[performance = config.performance, cancel = framePreparationCancel_] {
+			[performance = config.performance, fp16 = requestFp16, cancel = framePreparationCancel_] {
 				SetCurrentThreadName("DekoLSFGShaders");
 				SetCurrentThreadAffinity(ThreadAffinityRole::BACKGROUND);
-				return Deko3DLSFG::PrepareShaders(performance, *cancel);
+				return Deko3DLSFG::PrepareShaders(performance, fp16, *cancel);
 			});
 		framePreparation_ = task->get_future();
 		framePreparationThread_ = std::thread([task] { (*task)(); });
+	}
+	const bool uiPreparing = state.enabled && frameShaderDirectory_.empty() && framePreparation_.valid();
+	if (!state.enabled || frameGenerationFailed_) {
+		SwitchLSFG_SetDekoStatus(!frameGenerationFailed_, false, uiPreparing);
+		return;
 	}
 #if defined(__SWITCH2__)
 	// Docked with the 120 Hz output option, a 50/60 FPS game moves the output to 1440p: wait until the game is measured
@@ -1056,9 +1113,11 @@ void Context::UpdateFrameGeneration() {
 	uint32_t windowWidth = 0, windowHeight = 0;
 	const bool resizing = backbuffers_[0] && R_SUCCEEDED(nwindowGetDimensions((NWindow *)window_, &windowWidth, &windowHeight)) &&
 		(windowWidth != (uint32_t)backbuffers_[0]->Width() || windowHeight != (uint32_t)backbuffers_[0]->Height());
-	const bool measuring = state.highRefresh && nx2DisplayRefreshRate() < 120 && !framePacer_.LowRateSource();
+	const bool lowRateMeasured = frameScheduler_.SmoothedIntervalSec() > 0.0 &&
+		(1.0 / frameScheduler_.SmoothedIntervalSec()) < 44.0;
+	const bool measuring = state.highRefresh && nx2DisplayRefreshRate() < 120 && !lowRateMeasured;
 	if (!frameGenerator_ && (resizing || measuring)) {
-		SwitchLSFG_SetDekoStatus(true, false);
+		SwitchLSFG_SetDekoStatus(true, false, uiPreparing);
 		return;
 	}
 #endif
@@ -1077,7 +1136,7 @@ void Context::UpdateFrameGeneration() {
 		desc.height = primarySwapchain_->Height();
 		desc.depth = desc.mipLevels = 1;
 		desc.format = DataFormat::R8G8B8A8_UNORM;
-		frameGenerator_ = Deko3DLSFG::CreateFrameGenerator(std::move(services), config, frameShaderDirectory_, desc.width, desc.height);
+		frameGenerator_ = Deko3DLSFG::CreateFrameGenerator(std::move(services), frameGenerationConfig_, frameShaderDirectory_, desc.width, desc.height);
 		if (frameGenerator_ && frameGenerator_->InputImage()) {
 			generatedInput_ = frameGenerator_->InputImage();
 			auto *image = new Image();
@@ -1096,7 +1155,7 @@ void Context::UpdateFrameGeneration() {
 			ERROR_LOG(Log::G3D, "LSFG initialization failed");
 		}
 	}
-	SwitchLSFG_SetDekoStatus(!frameGenerationFailed_, state.active && frameGenerationDecision_ == 2);
+	SwitchLSFG_SetDekoStatus(!frameGenerationFailed_, state.active && frameGenerationDecision_ == 2, uiPreparing);
 }
 
 bool Context::PresentImage(const DkImage &image, uint32_t width, uint32_t height) {
@@ -1124,7 +1183,6 @@ bool Context::PresentImage(const DkImage &image, uint32_t width, uint32_t height
 		return false;
 	}
 	device_->queue.presentImage(swapchain_, acquired_);
-	saltynx_frame(1);
 	acquired_ = -1;
 	return true;
 }
@@ -1211,37 +1269,47 @@ void Context::Present(PresentMode mode) {
 		return;
 	}
 	presentMode_ = mode;
+	const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	const double nowSec = static_cast<double>(now) * 1e-9;
+	const bool newRealFrame = !frameGenerationState_.active ? true : SwitchLSFG_ConsumeUniqueFrame(lastUniqueFrameSeq_);
 #if defined(__SWITCH2__)
 	// With the 120 Hz output option, docked, a 50/60 FPS game moves the output to 120 Hz (1440p or 1080p) while frame
 	// generation is on. Until UpdateFrameGeneration creates the generator, the game is measured here.
 	if (!generatedDisplay_ && frameGenerationState_.active) {
-		const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-		framePacer_.Observe(now, true, false);
+		(void)frameScheduler_.Evaluate(nowSec, true, newRealFrame, frameGenerationState_.speedControlState, false);
 	}
 	if (!frameGenerationState_.enabled || !frameGenerationState_.highRefresh) {
 		highRefreshRequested_ = false;
-	} else if (frameGenerationState_.active && framePacer_.HighRateSource()) {
+	} else if (frameGenerationState_.active && frameScheduler_.SmoothedIntervalSec() > 0.0 &&
+			   (1.0 / frameScheduler_.SmoothedIntervalSec()) >= 44.0) {
 		highRefreshRequested_ = true;
 	}
 	nx2DisplaySetFrameGeneration(highRefreshRequested_);
-	framePacer_.SetRefreshRate(nx2DisplayRefreshRate());
+	SwitchLSFGSchedulerConfig presentSchedCfg;
+	presentSchedCfg.mode = frameGenerationState_.mode;
+	presentSchedCfg.multiplier = frameGenerationState_.multiplier;
+	presentSchedCfg.targetFps = frameGenerationState_.targetFps;
+	presentSchedCfg.displayRefreshHz = static_cast<uint32_t>(std::max(60, nx2DisplayRefreshRate()));
+	frameScheduler_.Configure(presentSchedCfg);
 #endif
 	if (generatedDisplay_ && displayUsed_) {
 		const DkImage *const realImage = generatedInput_ ? generatedInput_ : &generatedDisplay_->image;
-		const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-		const auto decision = framePacer_.Observe(now, frameGenerationState_.active, frameGenerator_ != nullptr);
-		const int pacing = decision.highRate ? 2 : decision.generate ? 1 : 0;
+		const SwitchLSFGFramePlan plan = frameScheduler_.Evaluate(
+			nowSec, frameGenerationState_.active && frameGenerator_ != nullptr, newRealFrame,
+			frameGenerationState_.speedControlState, false);
+		const int pacing = plan.highRatePassthrough ? 2 : plan.count > 0u ? 1 : 0;
 		if (frameGenerationState_.active && pacing != frameGenerationDecision_) {
 			frameGenerationDecision_ = pacing;
 		}
-		if (decision.reset && frameGenerator_) {
+		if (plan.resetHistory && frameGenerator_) {
 			frameGenerator_->Reset();
 		}
-		bool generated = false;
-		if (decision.generate && frameGenerator_) {
+		uint32_t generatedCount = 0;
+		if (plan.updateHistory && frameGenerator_ && newRealFrame) {
 			resourceBindings_.Invalidate();
-			generated =
-				frameGenerator_->Generate(Commands(), *realImage, generatedDisplay_->Width(), generatedDisplay_->Height());
+			generatedCount = frameGenerator_->Generate(
+				Commands(), *realImage, generatedDisplay_->Width(), generatedDisplay_->Height(),
+				plan.count > 0u ? plan.timestamps.data() : nullptr, plan.count);
 			frameGenerationFailed_ = frameGenerator_->Failed();
 			stateDirty_ = true;
 			targetBound_ = false;
@@ -1249,21 +1317,32 @@ void Context::Present(PresentMode mode) {
 				invalidated_(InvalidationCallbackFlags::COMMAND_BUFFER_STATE | InvalidationCallbackFlags::RENDER_PASS_STATE);
 			}
 		}
-		SwitchLSFG_SetDekoStatus(!frameGenerationFailed_, decision.highRate);
+		const bool uiPreparing = frameGenerationState_.enabled && frameShaderDirectory_.empty() && framePreparation_.valid();
+		SwitchLSFG_SetDekoStatus(!frameGenerationFailed_, plan.highRatePassthrough, uiPreparing);
 #if defined(__SWITCH2__)
-		nx2DisplayApply(generated || mode == PresentMode::FIFO ? 1 : 0);
+		nx2DisplayApply(generatedCount > 0u || mode == PresentMode::FIFO ? 1 : 0);
 #else
-		swapchain_.setSwapInterval(generated || mode == PresentMode::FIFO ? 1 : 0);
+		swapchain_.setSwapInterval(generatedCount > 0u || mode == PresentMode::FIFO ? 1 : 0);
 #endif
 #if defined(__SWITCH2__)
 		// (the guest gets the real frame only)
 		const int guestSlot = RecordGuestCopy(*realImage, generatedDisplay_->Width(), generatedDisplay_->Height());
 #endif
-		const auto presentStart = std::chrono::steady_clock::now();
-		bool presented = !generated || PresentImage(*frameGenerator_->GeneratedImage(), generatedDisplay_->Width(), generatedDisplay_->Height());
+		bool presented = true;
+		uint32_t generatedPresented = 0;
+		for (uint32_t i = 0; i < generatedCount && presented; ++i) {
+			if (const DkImage *const genImage = frameGenerator_->GeneratedImage(i)) {
+				presented = PresentImage(*genImage, generatedDisplay_->Width(), generatedDisplay_->Height());
+				if (presented) {
+					++generatedPresented;
+				}
+			}
+		}
+		SwitchLSFG_SetLastGeneratedCount(generatedPresented);
 		presented = presented && PresentImage(*realImage, generatedDisplay_->Width(), generatedDisplay_->Height());
-		framePacer_.PresentTime(
-			std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - presentStart).count());
+		if (presented && SwitchLSFG_ShouldReportSaltyNX()) {
+			saltynx_frame_count(1, 1u + generatedPresented);
+		}
 		if (!presented) {
 			// No image to present to (or a fault): still hand the frame's work to the GPU and end the frame.
 			Submit(false);
@@ -1291,7 +1370,9 @@ void Context::Present(PresentMode mode) {
 		}
 		if (acquired_ >= 0) {
 			device_->queue.presentImage(swapchain_, acquired_);
-			saltynx_frame(1);
+			if (SwitchLSFG_ShouldReportSaltyNX()) {
+				saltynx_frame_count(1, 1u);
+			}
 			acquired_ = -1;
 #if defined(__SWITCH2__)
 			PresentGuestCopy(guestSlot);

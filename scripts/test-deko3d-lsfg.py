@@ -36,6 +36,7 @@ def main():
                               "-fno-omit-frame-pointer", "-I", str(root), "-I", str(args.sdk_include),
                               "-I", str(root / "ext/lsfg-deko3d/include"),
                               str(root / "scripts/tests/DekoLSFGTest.cpp"),
+                              str(root / "Common/GPU/SwitchLSFGScheduler.cpp"),
                               str(root / "Common/GPU/Deko3D/LSFGFrameGenerator.cpp"),
                               *map(str, libraries), str(build / "uam-generated/uam_isolated.o"),
                               "-o", str(executable)], check=True)

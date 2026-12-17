@@ -48,6 +48,9 @@
 #include "Core/HLE/ErrorCodes.h"
 #include "Core/HLE/FunctionWrappers.h"
 #include "Core/HLE/sceDisplay.h"
+#if PPSSPP_PLATFORM(SWITCH)
+#include "Common/GPU/Vulkan/SwitchLSFG.h"
+#endif
 #include "Core/HLE/sceKernel.h"
 #include "Core/HLE/sceNet.h"
 #include "Core/HLE/scePower.h"
@@ -860,6 +863,12 @@ void __DisplayFlip(int cyclesLate) {
 	bool postEffectRequiresFlip = false;
 
 	bool duplicateFrames = g_Config.bRenderDuplicateFrames && g_Config.iFrameSkip == 0;
+#if PPSSPP_PLATFORM(SWITCH)
+	// LSFG interpolates between unique frames; duplicate presents would mask a 30 FPS game as 60 FPS.
+	if (SwitchLSFG_IsEnabled()) {
+		duplicateFrames = false;
+	}
+#endif
 
 	if (!g_Config.bSkipBufferEffects) {
 		postEffectRequiresFlip = duplicateFrames || g_Config.bShaderChainRequires60FPS;
@@ -927,6 +936,9 @@ void __DisplayFlip(int cyclesLate) {
 			gpu->SetCurFramebufferDirty(fbReallyDirty);
 			if (fbReallyDirty) {
 				DisplayFireActualFlip();
+#if PPSSPP_PLATFORM(SWITCH)
+				SwitchLSFG_NoteUniqueFrame();
+#endif
 			}
 		}
 	}

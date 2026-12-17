@@ -345,11 +345,20 @@ public:
 	bool bVSync;
 	bool bLowLatencyPresent;
 	bool bSwitchFrameGeneration = false;
+	// 0 = Fixed (2x-4x), 1 = Adaptive (matches SwitchLSFGMode).
+	int iSwitchFrameGenerationMode = 1;
+	int iSwitchFrameGenerationMultiplier = 2;
+	int iSwitchFrameGenerationTargetFps = 0;  // 0 = Auto display refresh
 	float fSwitchFrameGenerationFlowScale = SWITCH_LSFG_DEFAULT_FLOW_SCALE;
 	bool bSwitchFrameGenerationPerformance = true;
+	bool bSwitchFrameGenerationFp16 = false;  // Switch 2 only; ignored and forced off on Switch 1.
 	// Switch 2, docked: frame generation switches the TV to 120 Hz (1440p or 1080p) so a 60 FPS game is doubled to
 	// 120 FPS. Off, the TV keeps its resolution at 60 Hz and only 30 FPS games are doubled.
 	bool bSwitchFrameGeneration120Hz = false;
+	// Open MAKO post-processing (independent of LSFG and Lossless.dll; Deko3D/Drako3D & Vulkan).
+	bool bSwitchMakoScaler = false;
+	int iSwitchMakoScalerSharpness = 50;  // 0..100%
+	bool bSwitchMakoSMAA = false;
 	// Switch 2: what GameShare's guest console plays, 0 the PSP's controls with this console, 1 the controls alone
 	int iSwitchGameSharePlayer = 0;
 
