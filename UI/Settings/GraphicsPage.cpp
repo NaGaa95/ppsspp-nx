@@ -107,7 +107,11 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 			? "On Vulkan, enable LSFG before launching the game. MAKO Scaler and SMAA work without it."
 			: "Synthesizes intermediate frames from Lossless.dll."));
 
-	page->Info("Lossless.dll", installed ? "Installed" : "Not installed");
+	const bool lsfgShown = inGame ? (isDeko ? SwitchLSFG_IsEnabled() : (lsfgPrepared && SwitchLSFG_IsEnabled()))
+								  : g_Config.bSwitchFrameGeneration;
+	if (!inGame) {
+		page->Info("Lossless.dll", installed ? "Installed" : "Not installed");
+	}
 
 	if (inGame) {
 		page->Custom("Status", [](UI::ViewGroup *parent) -> UI::View * {
@@ -138,7 +142,7 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 				host->RecreatePageViews();
 		});
 		return choice;
-	}).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+	}).Visible(lsfgShown).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
 
 	page->Custom("Multiplier", [host](UI::ViewGroup *parent) -> UI::View * {
 		static const char *names[] = { "2x", "3x", "4x" };
@@ -150,15 +154,15 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 			g_Config.iSwitchFrameGenerationMultiplier = multIdx + 2;
 		});
 		return choice;
-	}).Visible(fixedMode).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+	}).Visible(lsfgShown && fixedMode).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
 
 	page->Custom("Adaptive target", [host](UI::ViewGroup *parent) -> UI::View * {
 #if defined(__SWITCH2__)
-		static const char *names[] = { "Auto", "50 FPS", "60 FPS", "90 FPS", "120 FPS" };
-		static constexpr int values[] = { 0, 50, 60, 90, 120 };
+		static const char *names[] = { "Auto", "60 FPS", "90 FPS", "120 FPS" };
+		static constexpr int values[] = { 0, 60, 90, 120 };
 #else
-		static const char *names[] = { "Auto", "50 FPS", "60 FPS" };
-		static constexpr int values[] = { 0, 50, 60 };
+		static const char *names[] = { "Auto", "60 FPS" };
+		static constexpr int values[] = { 0, 60 };
 #endif
 		static int targetIdx;
 		targetIdx = 0;
@@ -174,7 +178,7 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 			g_Config.iSwitchFrameGenerationTargetFps = values[targetIdx];
 		});
 		return choice;
-	}).Visible(!fixedMode).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+	}).Visible(lsfgShown && !fixedMode).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
 
 	page->Custom("Flow resolution", [host](UI::ViewGroup *parent) -> UI::View * {
 		static const char *names[] = { "Quarter", "Half", "Full" };
@@ -185,13 +189,15 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 			names, 0, (int)std::size(names), I18NCat::GRAPHICS, host->PageScreenManager()));
 		choice->OnChoice.Add([](UI::EventParams &) { g_Config.fSwitchFrameGenerationFlowScale = scales[flow]; });
 		return choice;
-	}).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+	}).Visible(lsfgShown).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
 
 	page->Bool(&g_Config.bSwitchFrameGenerationPerformance, "Performance mode")
+		.Visible(lsfgShown)
 		.EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
 
 #if defined(__SWITCH2__)
 	page->Bool(&g_Config.bSwitchFrameGenerationFp16, "Half-precision (FP16)")
+		.Visible(lsfgShown)
 		.EnabledFunc([inGame, isDeko, lsfgActiveOrOn] {
 			if (!lsfgActiveOrOn())
 				return false;
@@ -200,6 +206,7 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 		.Hint(SettingText::Raw("Switch 2 only. Uses FP16 compute shaders with automatic FP32 fallback."));
 
 	page->Bool(&g_Config.bSwitchFrameGeneration120Hz, "120 Hz Docked Mode")
+		.Visible(lsfgShown)
 		.EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
 #endif
 
@@ -212,7 +219,7 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 		.Hint(SettingText::Raw("Open sharpened cubic spatial upscaler (no Lossless.dll required)."));
 	page->IntSlider(&g_Config.iSwitchMakoScalerSharpness, 0, 100, "MAKO Scaler sharpness")
 		.Default(50).Step(5).Format("%d%%").LiveUpdate()
-		.Enabled(&g_Config.bSwitchMakoScaler);
+		.Visible(g_Config.bSwitchMakoScaler);
 	page->Bool(&g_Config.bSwitchMakoSMAA, "MAKO SMAA")
 		.Hint(SettingText::Raw("Open SMAA 1x (HIGH) anti-aliasing (no Lossless.dll required)."));
 }
