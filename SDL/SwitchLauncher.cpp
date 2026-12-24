@@ -797,6 +797,7 @@ private:
 	void Appearance();
 	void Updates();
 	void LibrarySettings();
+	bool ConnectShare(const SwitchStorage::SmbShare &share);
 	Path StorageLocation(bool manage = false);
 	void ToggleGameFolder(const Path &directory);
 	bool Number(UiText title, float *value, float minimum, float maximum, float step, float defaultValue,
@@ -1891,6 +1892,7 @@ void Launcher::LaunchFile(const Path &path) {
 }
 
 Launcher::~Launcher() {
+	SwitchLibrary::Stop();
 #if defined(__SWITCH2__)
 	joyConMouse_.Stop();
 #endif
@@ -2024,6 +2026,7 @@ bool Launcher::Init() {
 	InitAudio();
 	worker_ = std::thread(&Launcher::DecodeWorker, this);
 	startedAt_ = SDL_GetTicks();
+	SwitchLibrary::Start();
 	LoadLibrary();
 	Achievements::Initialize();
 	packerGeneration_ = GamePacker::Generation();
@@ -4727,6 +4730,15 @@ static bool IsPlayable(const Path &path) {
 	return false;
 }
 
+bool Launcher::ConnectShare(const SwitchStorage::SmbShare &share) {
+	std::string error;
+	bool connected = SwitchStorage::IsSmbMounted(share.id);
+	if (!connected && Busy("Connecting to SMB", [&](const auto &cancel) { connected = SwitchStorage::MountSmb(share, &error, &cancel); }) && !connected) {
+		Message("Could not connect", Tr(error));
+	}
+	return connected;
+}
+
 Path Launcher::StorageLocation(bool manage) {
 	while (Frame()) {
 		SwitchStorage::InitializeUsb();
@@ -4763,7 +4775,7 @@ Path Launcher::StorageLocation(bool manage) {
 				if (Ask("Safely eject USB?", location.label)) {
 					std::string error;
 					if (!SwitchStorage::SafelyEjectUsb(location.id, &error)) {
-						Message("Could not eject USB", error);
+						Message("Could not eject USB", Tr(error));
 					}
 				}
 			} else if (selected > (int)usb.size() && selected < addShare) {
@@ -4835,14 +4847,8 @@ Path Launcher::StorageLocation(bool manage) {
 		}
 		if (selected < addShare) {
 			const auto &share = shares[selected - usb.size() - 1];
-			if (!SwitchStorage::IsSmbMounted(share.id)) {
-				std::string error;
-				bool ok = false;
-				Busy("Connecting to SMB", [&](const auto &cancel) { ok = SwitchStorage::ReconnectSmb(share.id, &error, &cancel); });
-				if (!ok) {
-					Message("Could not connect", error);
-					continue;
-				}
+			if (!ConnectShare(share)) {
+				continue;
 			}
 			return Path(SwitchStorage::SmbBrowsePath(share));
 		}
@@ -4854,12 +4860,16 @@ Path Launcher::StorageLocation(bool manage) {
 				Message("Game folder", "This folder is already in the library.");
 			}
 		} else {
-			std::string path, error;
-			Busy("Please wait...", [&](const auto &) { path = SwitchLibrary::ResolveSource(folders[selected - addShare - 1], true, &error); }, false);
+			const auto &folder = folders[selected - addShare - 1];
+			const auto share = std::find_if(shares.begin(), shares.end(), [&](const auto &item) { return item.id == folder.id; });
+			if (share != shares.end() && !ConnectShare(*share)) {
+				continue;
+			}
+			const std::string path = SwitchLibrary::ResolveSource(folder);
 			if (!path.empty()) {
 				return Path(path);
 			}
-			Message("Could not connect", error);
+			Message("Could not connect", "USB drive is not connected");
 		}
 	}
 	return {};
@@ -7247,8 +7257,8 @@ void Launcher::EditShare(SwitchStorage::SmbShare share) {
 			{"Save share", ">",
 			 [&](int) {
 				 std::string error;
-				 if (!SwitchLibrary::SaveSmbShare(share, &error, false)) {
-					 Message("Could not save share", error);
+				 if (!SwitchLibrary::SaveSmbShare(share, &error)) {
+					 Message("Could not save share", Tr(error));
 				 } else {
 					 Message("Share saved", share.name);
 				 }
@@ -7257,10 +7267,10 @@ void Launcher::EditShare(SwitchStorage::SmbShare share) {
 			 [&](int) {
 				 std::string error;
 				 bool ok = false;
-				 if (SwitchLibrary::SaveSmbShare(share, &error, false)) {
+				 if (SwitchLibrary::SaveSmbShare(share, &error)) {
 					 Busy("Connecting to SMB", [&](const auto &cancel) { ok = SwitchStorage::MountSmb(share, &error, &cancel); });
 				 }
-				 Message(ok ? "Connected" : "Could not connect", ok ? share.name : error);
+				 Message(ok ? "Connected" : "Could not connect", ok ? std::string_view(share.name) : Tr(error));
 			 }},
 		};
 	});

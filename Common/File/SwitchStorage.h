@@ -4,7 +4,8 @@
 #include <cstdint>
 #include <string>
 #include <vector>
-#include <sys/stat.h>
+
+#include "Common/File/DirListing.h"
 
 namespace SwitchStorage
 {
@@ -21,53 +22,38 @@ struct SmbShare
 	bool autoMount = true;
 };
 
+// A USB drive
 struct Location
 {
-	std::string id;
-	std::string path;
+	std::string id;    // of the volume, always the same
+	std::string path;  // the root, with a slash at the end; can be another drive's the next time
 	std::string label;
-	std::string mountAlias;
-	std::string physicalId;
-	std::string serialNumber;
-	std::uint16_t vendorId{};
-	std::uint16_t productId{};
-	std::uint8_t lun{};
-	std::uint32_t partition{};
-	std::uint8_t filesystemType{};
-	std::uint64_t capacity{};
 };
 
-enum class SmbConnectionState
-{
-	Disconnected,
-	Connecting,
-	Connected,
-	Reconnecting,
-	Failed,
-};
-
-struct UsbSnapshot
-{
-	std::uint64_t generation{};
-	std::vector<Location> locations;
-};
+// What is in a folder, in one pass and without the times: a stat() per file costs five requests on the SD card.
+// False when it can't be read to its end.
+bool ListFolder(const Path& path, std::vector<File::FileInfo>* entries, const std::atomic_bool* cancel = nullptr);
+// Deletes a file, or a folder with everything in it. True when nothing is left.
+bool RemoveTree(const Path& path, const std::atomic_bool* cancel = nullptr);
+// rename(), which does not replace a file on Horizon. The replaced one, meanwhile under this suffix, comes back when it fails.
+constexpr const char* kReplacedSuffix = ".nx-old";
+bool RenameOver(const Path& source, const Path& destination);
 
 using UsbStatusCallback = void (*)(void* userData);
 
 bool InitializeUsb(std::string* error = nullptr);
-uint64_t UsbStatusGeneration();
 void SetUsbStatusCallback(UsbStatusCallback callback, void* userData = nullptr);
-UsbSnapshot GetUsbSnapshot();
 std::string ResolveUsbPath(const std::string& id);
 bool SafelyEjectUsb(const std::string& id, std::string* error = nullptr);
-bool GetCachedSmbStat(const std::string& path, struct stat* output);
+// Connects a share as ppssmb_<id>:/. A connection that drops is made again in the background, and open files go on being read.
 bool MountSmb(const SmbShare& share, std::string* error = nullptr,
               const std::atomic_bool* cancel = nullptr);
-bool UnmountSmb(const std::string& id);
+// The same without waiting: tried again and again while the server can't be reached.
+void ConnectSmbInBackground(const SmbShare& share);
+void UnmountSmb(const std::string& id);
 bool IsSmbMounted(const std::string& id);
-SmbConnectionState GetSmbConnectionState(const std::string& id);
-bool ReconnectSmb(const std::string& id, std::string* error = nullptr,
-                  const std::atomic_bool* cancel = nullptr);
+// The number of the connection a share has, or had before it dropped. 0: none yet.
+uint64_t SmbConnection(const std::string& id);
 
 std::string SmbRootPath(const std::string& id);
 std::string SmbBrowsePath(const SmbShare& share);

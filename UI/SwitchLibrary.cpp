@@ -5,13 +5,10 @@
 #include <algorithm>
 #include <cctype>
 #include <condition_variable>
-#include <cstring>
 #include <cstdlib>
 #include <cstdio>
-#include <dirent.h>
 #include <map>
 #include <mutex>
-#include <set>
 #include <thread>
 
 #include <switch.h>
@@ -34,14 +31,14 @@ std::condition_variable s_condition;
 std::vector<Source> s_sources;
 std::vector<SwitchStorage::SmbShare> s_smbShares;
 std::vector<Path> s_games;
-std::map<std::string, std::vector<Path>> s_sourceGames;
 std::thread s_worker;
 bool s_initialized = false;
-bool s_scanRequested = false;
-std::set<std::string> s_sourceScanRequests;
+bool s_scanAll = false;
+bool s_scanNew = false;  // only the folders that are new, or on another drive or connection than before
 std::atomic_bool s_stop{false};
 std::atomic_bool s_scanning{false};
 std::atomic_uint64_t s_generation{0};
+std::atomic<double> s_connectingUntil{0.0};  // the shares with game folders, at the start
 
 std::string Trim(std::string value) {
 	while (!value.empty() && (value.back() == '\r' || value.back() == '\n' || value.back() == ' ' || value.back() == '\t'))
@@ -200,10 +197,32 @@ void SaveConfigLocked() {
 }
 
 std::string RelativeFromRoot(const std::string &path, const std::string &root) {
-	std::string relative = path.substr(root.size());
+	std::string relative = path.substr(std::min(path.size(), root.size()));
 	while (!relative.empty() && relative.front() == '/')
 		relative.erase(relative.begin());
 	return relative;
+}
+
+// Whether a path is the root, which a Path has without its last slash, or below it.
+bool IsWithin(const std::string &path, std::string root) {
+	while (!root.empty() && root.back() == '/')
+		root.pop_back();
+	return !root.empty() && path.compare(0, root.size(), root) == 0 && (path.size() == root.size() || path[root.size()] == '/');
+}
+
+Source MakeSource(const std::string &path, const std::vector<SwitchStorage::SmbShare> &shares) {
+	for (const auto &location : SwitchStorage::ListUsbLocations()) {
+		if (IsWithin(path, location.path))
+			return {SourceType::Usb, location.id, RelativeFromRoot(path, location.path)};
+	}
+	for (const auto &share : shares) {
+		const std::string folder = SwitchStorage::SmbBrowsePath(share), root = SwitchStorage::SmbRootPath(share.id);
+		if (IsWithin(path, folder))
+			return {SourceType::Smb, share.id, RelativeFromRoot(path, folder)};
+		if (IsWithin(path, root))
+			return {SourceType::Smb, share.id, "/" + RelativeFromRoot(path, root)};
+	}
+	return {SourceType::Local, {}, path};
 }
 
 std::string AppendRelative(std::string root, std::string relative) {
@@ -220,25 +239,17 @@ std::string SourceKey(const Source &source) {
 	return std::to_string((int)source.type) + "\n" + source.id + "\n" + source.path;
 }
 
-std::string ResolveSourceInternal(const Source &source, const std::vector<SwitchStorage::SmbShare> &shares,
-	bool connectSmb, std::string *error) {
+std::string ResolveSourceInternal(const Source &source, const std::vector<SwitchStorage::SmbShare> &shares) {
 	if (source.type == SourceType::Local)
 		return source.path;
+	std::string root;
 	if (source.type == SourceType::Usb) {
-		std::string root = SwitchStorage::ResolveUsbPath(source.id);
-		if (root.empty() && error)
-			*error = "USB drive is not connected";
-		return root.empty() ? std::string() : AppendRelative(root, source.path);
+		root = SwitchStorage::ResolveUsbPath(source.id);
+	} else {
+		const auto it = std::find_if(shares.begin(), shares.end(), [&](const auto &share) { return share.id == source.id; });
+		if (it != shares.end())
+			root = !source.path.empty() && source.path.front() == '/' ? SwitchStorage::SmbRootPath(it->id) : SwitchStorage::SmbBrowsePath(*it);
 	}
-	auto it = std::find_if(shares.begin(), shares.end(), [&](const auto &share) { return share.id == source.id; });
-	if (it == shares.end()) {
-		if (error)
-			*error = "SMB share no longer exists";
-		return {};
-	}
-	if (connectSmb && !SwitchStorage::IsSmbMounted(source.id) && !SwitchStorage::MountSmb(*it, error))
-		return {};
-	std::string root = SwitchStorage::SmbBrowsePath(*it);
 	return root.empty() ? std::string() : AppendRelative(root, source.path);
 }
 
@@ -249,98 +260,112 @@ bool IsGameExtension(const Path &path) {
 		extension == ".ccd" || extension == ".mds" || extension == ".bin" || extension == ".img";
 }
 
-void ScanDirectory(const Path &directory, std::vector<Path> &games, int depth) {
-	if (s_stop.load(std::memory_order_acquire) || depth > 24) {
+// An extracted disc or an installed game: the folder itself is the game.
+bool IsGameFolder(const Path &directory, const std::vector<File::FileInfo> &entries) {
+	for (const File::FileInfo &entry : entries) {
+		if (!entry.isDirectory && equalsNoCase(entry.name, "EBOOT.PBP") && File::Exists(directory / "EBOOT.PBP"))
+			return true;
+		if (entry.isDirectory && equalsNoCase(entry.name, "PSP_GAME") && File::Exists(directory / "PSP_GAME/SYSDIR"))
+			return true;
+	}
+	return false;
+}
+
+void ScanDirectory(const Path &directory, std::vector<Path> &games, int depth = 0) {
+	std::vector<File::FileInfo> entries;
+	SwitchStorage::ListFolder(directory, &entries, &s_stop);
+	if (depth && IsGameFolder(directory, entries)) {
+		games.push_back(directory);
 		return;
 	}
-	DIR *handle = opendir(directory.c_str());
-	if (!handle) { return; }
-	std::vector<File::FileInfo> entries;
-	while (dirent *entry = readdir(handle)) {
-		if (s_stop.load(std::memory_order_acquire)) { break; }
-		if (entry->d_name[0] == '.') { continue; }
-		File::FileInfo info;
-		const Path fullName = directory / entry->d_name;
-		if (!File::GetFileInfo(fullName, &info)) {
-			if (!IsGameExtension(fullName)) { continue; }
-			info.name = entry->d_name; info.fullName = fullName;
-		}
-		entries.push_back(std::move(info));
-	}
-	closedir(handle);
+	entries.erase(std::remove_if(entries.begin(), entries.end(), [](const auto &entry) { return entry.name[0] == '.'; }), entries.end());
 	RemoveDescribedDiscImages(&entries);
-	for (const auto &info : entries) {
-		if (s_stop.load(std::memory_order_acquire)) { break; }
-		if (!info.isDirectory) {
-			if (IsGameExtension(info.fullName)) { games.push_back(info.fullName); }
-		} else if (File::Exists(info.fullName / "PSP_GAME/SYSDIR") || File::Exists(info.fullName / "EBOOT.PBP")) {
-			games.push_back(info.fullName);
-		} else { ScanDirectory(info.fullName, games, depth + 1); }
+	for (const File::FileInfo &entry : entries) {
+		if (s_stop.load(std::memory_order_acquire))
+			return;
+		if (!entry.isDirectory) {
+			if (IsGameExtension(entry.fullName))
+				games.push_back(entry.fullName);
+		} else if (depth < 24) {
+			ScanDirectory(entry.fullName, games, depth + 1);
+		}
 	}
+}
+
+// What a folder is on at the moment. Empty: a drive that is not plugged in, or a share that was not connected yet.
+std::string Connection(const Source &source) {
+	if (source.type == SourceType::Usb)
+		return SwitchStorage::ResolveUsbPath(source.id);
+	if (source.type == SourceType::Local)
+		return "SD";
+	const uint64_t connection = SwitchStorage::SmbConnection(source.id);
+	return connection ? std::to_string(connection) : std::string();
 }
 
 void Worker() {
 	SetCurrentThreadName("SwitchLibrary");
 	SetCurrentThreadAffinity(ThreadAffinityRole::IO);
+	struct Found {
+		std::string connection;
+		std::vector<Path> games;
+	};
+	std::map<std::string, Found> found;
 	for (;;) {
 		std::vector<Source> sources;
-		std::vector<SwitchStorage::SmbShare> shares;
-		std::set<std::string> sourceScanRequests;
-		bool scanAll = false;
+		bool all;
 		{
 			std::unique_lock<std::mutex> lock(s_mutex);
-			s_condition.wait(lock, [] {
-				return s_scanRequested || !s_sourceScanRequests.empty() || s_stop.load(std::memory_order_acquire);
-			});
-			if (s_stop.load(std::memory_order_acquire))
-				break;
-			scanAll = s_scanRequested;
-			s_scanRequested = false;
-			sourceScanRequests.swap(s_sourceScanRequests);
+			s_condition.wait(lock, [] { return s_scanAll || s_scanNew || s_stop.load(std::memory_order_acquire); });
+			all = s_scanAll;
+			s_scanAll = s_scanNew = false;
 			sources = s_sources;
-			shares = s_smbShares;
 		}
 		s_scanning.store(true, std::memory_order_release);
-		std::map<std::string, std::vector<Path>> sourceGames;
-		if (!scanAll) {
-			std::lock_guard<std::mutex> lock(s_mutex);
-			sourceGames = s_sourceGames;
-		}
-		std::set<std::string> currentKeys;
+		std::map<std::string, Found> previous = std::move(found);
+		found.clear();
+		bool changed = false, connecting = false;
 		for (const Source &source : sources) {
-			std::string key = SourceKey(source);
-			currentKeys.insert(key);
-			if (!scanAll && sourceScanRequests.find(key) == sourceScanRequests.end())
+			const std::string key = SourceKey(source), connection = Connection(source);
+			Found &folder = found[key] = std::move(previous[key]);
+			connecting = connecting || (source.type == SourceType::Smb && connection.empty());
+			// A share whose connection dropped keeps its games: it is connected again
+			const bool readable = source.type != SourceType::Smb || SwitchStorage::IsSmbMounted(source.id);
+			if (folder.connection == connection && !(all && readable))
 				continue;
-			std::vector<Path> games;
-			std::string root = ResolveSourceInternal(source, shares, true, nullptr);
-			if (!root.empty())
-				ScanDirectory(Path(root), games, 0);
-			sourceGames[key] = std::move(games);
+			changed = changed || folder.connection != connection;
+			folder = {connection, {}};
+			if (!connection.empty())
+				ScanDirectory(Path(ResolveSource(source)), folder.games);
 		}
-		for (auto it = sourceGames.begin(); it != sourceGames.end();) {
-			if (currentKeys.find(it->first) == currentKeys.end())
-				it = sourceGames.erase(it);
-			else
-				++it;
-		}
+		if (s_stop.load(std::memory_order_acquire))
+			break;
 		std::vector<Path> games;
-		for (const auto &entry : sourceGames)
-			games.insert(games.end(), entry.second.begin(), entry.second.end());
+		for (const auto &[key, folder] : found)
+			games.insert(games.end(), folder.games.begin(), folder.games.end());
 		std::sort(games.begin(), games.end(), [](const Path &a, const Path &b) { return a.ToString() < b.ToString(); });
 		games.erase(std::unique(games.begin(), games.end()), games.end());
 		{
 			std::lock_guard<std::mutex> lock(s_mutex);
-			s_sourceGames = std::move(sourceGames);
+			changed = changed || games != s_games;
 			s_games = std::move(games);
 		}
+		if (!connecting)
+			s_connectingUntil = 0.0;
 		s_scanning.store(false, std::memory_order_release);
-		s_generation.fetch_add(1, std::memory_order_acq_rel);
+		if (changed)
+			s_generation.fetch_add(1, std::memory_order_acq_rel);
 	}
+	s_scanning.store(false, std::memory_order_release);
 }
 
-void UsbChanged(void *) {
-	RequestScan();
+void ScanNew() {
+	std::lock_guard<std::mutex> lock(s_mutex);
+	s_scanNew = true;
+	s_condition.notify_one();
+}
+
+void StorageChanged(void *) {
+	ScanNew();
 }
 
 }  // namespace
@@ -363,35 +388,63 @@ void Initialize() {
 				s_sources.push_back(std::move(source));
 		}
 		s_smbShares = ParseSmbShares(values);
+		// (a share's root and what is outside of its subfolder were saved as if on the SD card)
+		for (Source &source : s_sources) {
+			if (source.type == SourceType::Local)
+				source = MakeSource(source.path, s_smbShares);
+		}
 		if (s_sources.empty()) {
 			File::CreateFullPath(Path(kDefaultGamesPath));
 			s_sources.push_back({SourceType::Local, {}, kDefaultGamesPath});
 			SaveConfigLocked();
 		}
-		s_stop = false;
-		s_scanRequested = true;
 		s_initialized = true;
 	}
 	SwitchStorage::InitializeUsb(nullptr);
-	SwitchStorage::SetUsbStatusCallback(UsbChanged, nullptr);
+}
+
+void Start() {
+	std::vector<SwitchStorage::SmbShare> shares;
+	{
+		std::lock_guard<std::mutex> lock(s_mutex);
+		if (!s_initialized || (s_worker.joinable() && !s_stop))
+			return;
+	}
+	if (s_worker.joinable())
+		s_worker.join();
+	{
+		std::lock_guard<std::mutex> lock(s_mutex);
+		s_stop = false;
+		s_scanAll = true;
+		shares = s_smbShares;
+		for (const Source &source : s_sources) {
+			if (std::any_of(shares.begin(), shares.end(), [&](const auto &share) { return share.autoMount && share.id == source.id; }))
+				s_connectingUntil = time_now_d() + 8.0;
+		}
+	}
+	s_scanning = true;
+	SwitchStorage::SetUsbStatusCallback(StorageChanged, nullptr);
 	s_worker = std::thread(Worker);
+	for (const auto &share : shares) {
+		if (share.autoMount)
+			SwitchStorage::ConnectSmbInBackground(share);
+	}
+}
+
+void Stop() {
+	SwitchStorage::SetUsbStatusCallback(nullptr, nullptr);
+	std::lock_guard<std::mutex> lock(s_mutex);
+	s_stop = true;
 	s_condition.notify_one();
 }
 
 void Shutdown() {
-	{
-		std::lock_guard<std::mutex> lock(s_mutex);
-		if (!s_initialized)
-			return;
-		s_stop = true;
-		s_condition.notify_one();
-	}
+	Stop();
 	if (s_worker.joinable())
 		s_worker.join();
 	SwitchStorage::Shutdown();
 	std::lock_guard<std::mutex> lock(s_mutex);
 	s_initialized = false;
-	s_scanning = false;
 }
 
 std::vector<Source> GetSources() {
@@ -399,44 +452,23 @@ std::vector<Source> GetSources() {
 	return s_sources;
 }
 
-std::string ResolveSource(const Source &source, bool connectSmb, std::string *error) {
-	std::vector<SwitchStorage::SmbShare> shares;
-	{
-		std::lock_guard<std::mutex> lock(s_mutex);
-		shares = s_smbShares;
-	}
-	return ResolveSourceInternal(source, shares, connectSmb, error);
+std::string ResolveSource(const Source &source) {
+	return ResolveSourceInternal(source, GetSmbShares());
 }
 
 std::string DescribeSource(const Source &source) {
-	std::string resolved = ResolveSource(source, false, nullptr);
-	if (!resolved.empty())
-		return resolved;
-	if (source.type == SourceType::Usb)
-		return "USB: " + source.path;
-	if (source.type == SourceType::Smb)
-		return "SMB: " + source.id + "/" + source.path;
-	return source.path;
+	if (source.type == SourceType::Smb) {
+		for (const auto &share : GetSmbShares()) {
+			if (share.id == source.id)
+				return AppendRelative(share.name + ":/", source.path);
+		}
+	}
+	const std::string resolved = ResolveSource(source);
+	return resolved.empty() ? "USB: " + source.path : resolved;
 }
 
 bool AddSource(const Path &path) {
-	std::string text = path.ToString();
-	Source source{SourceType::Local, {}, text};
-	for (const auto &location : SwitchStorage::ListUsbLocations()) {
-		if (text.rfind(location.path, 0) == 0) {
-			source = {SourceType::Usb, location.id, RelativeFromRoot(text, location.path)};
-			break;
-		}
-	}
-	if (source.type == SourceType::Local) {
-		for (const auto &share : GetSmbShares()) {
-			std::string root = SwitchStorage::SmbBrowsePath(share);
-			if (!root.empty() && text.rfind(root, 0) == 0) {
-				source = {SourceType::Smb, share.id, RelativeFromRoot(text, root)};
-				break;
-			}
-		}
-	}
+	Source source = MakeSource(path.ToString(), GetSmbShares());
 	std::lock_guard<std::mutex> lock(s_mutex);
 	auto same = [&](const Source &other) {
 		return source.type == other.type && source.id == other.id && source.path == other.path;
@@ -445,7 +477,7 @@ bool AddSource(const Path &path) {
 		return false;
 	s_sources.push_back(std::move(source));
 	SaveConfigLocked();
-	s_scanRequested = true;
+	s_scanNew = true;
 	s_condition.notify_one();
 	return true;
 }
@@ -456,7 +488,7 @@ void RemoveSource(size_t index) {
 		return;
 	s_sources.erase(s_sources.begin() + index);
 	SaveConfigLocked();
-	s_scanRequested = true;
+	s_scanNew = true;
 	s_condition.notify_one();
 }
 
@@ -465,7 +497,7 @@ std::vector<SwitchStorage::SmbShare> GetSmbShares() {
 	return s_smbShares;
 }
 
-bool SaveSmbShare(const SwitchStorage::SmbShare &share, std::string *error, bool connect) {
+bool SaveSmbShare(const SwitchStorage::SmbShare &share, std::string *error) {
 	bool validId = !share.id.empty() && share.id.size() <= 16 &&
 		std::all_of(share.id.begin(), share.id.end(), [](unsigned char c) {
 			return std::isalnum(c) || c == '_';
@@ -485,9 +517,9 @@ bool SaveSmbShare(const SwitchStorage::SmbShare &share, std::string *error, bool
 			*it = share;
 		SaveConfigLocked();
 	}
-	if (connect && share.autoMount && !SwitchStorage::MountSmb(share, error))
-		return false;
-	RequestScan();
+	if (share.autoMount)
+		SwitchStorage::ConnectSmbInBackground(share);
+	ScanNew();
 	return true;
 }
 
@@ -501,25 +533,13 @@ void RemoveSmbShare(const std::string &id) {
 		return source.type == SourceType::Smb && source.id == id;
 	}), s_sources.end());
 	SaveConfigLocked();
-	s_scanRequested = true;
+	s_scanNew = true;
 	s_condition.notify_one();
 }
 
 void RequestScan() {
 	std::lock_guard<std::mutex> lock(s_mutex);
-	if (!s_initialized)
-		return;
-	s_scanRequested = true;
-	s_sourceScanRequests.clear();
-	s_condition.notify_one();
-}
-
-void RequestScan(size_t sourceIndex) {
-	std::lock_guard<std::mutex> lock(s_mutex);
-	if (!s_initialized || sourceIndex >= s_sources.size())
-		return;
-	if (!s_scanRequested)
-		s_sourceScanRequests.insert(SourceKey(s_sources[sourceIndex]));
+	s_scanAll = true;
 	s_condition.notify_one();
 }
 
@@ -533,13 +553,13 @@ uint64_t Generation() {
 }
 
 bool IsScanning() {
-	return s_scanning.load(std::memory_order_acquire);
+	return s_scanning.load(std::memory_order_acquire) || time_now_d() < s_connectingUntil;
 }
 
 std::string MakeForwarderTarget(const Path &gamePath) {
 	const std::string path = gamePath.ToString();
 	for (const auto &location : SwitchStorage::ListUsbLocations()) {
-		if (path.rfind(location.path, 0) != 0)
+		if (!IsWithin(path, location.path))
 			continue;
 		const std::string relative = RelativeFromRoot(path, location.path);
 		if (ValidForwarderRelativePath(relative))
@@ -548,7 +568,7 @@ std::string MakeForwarderTarget(const Path &gamePath) {
 
 	for (const auto &share : GetSmbShares()) {
 		const std::string root = SwitchStorage::SmbRootPath(share.id);
-		if (root.empty() || path.rfind(root, 0) != 0)
+		if (!IsWithin(path, root))
 			continue;
 		const std::string relative = RelativeFromRoot(path, root);
 		if (ValidForwarderRelativePath(relative))
