@@ -573,17 +573,17 @@ bool ResolveForwarderTarget(std::string_view target, std::string *gamePath, std:
 		return false;
 	if (error)
 		error->clear();
-	if (target.substr(0, kForwarderTargetPrefix.size()) != kForwarderTargetPrefix) {
-		*gamePath = target;
-		return true;
-	}
-
 	auto fail = [&](const char *message) {
 		gamePath->clear();
 		if (error)
 			*error = message;
 		return false;
 	};
+	if (target.substr(0, kForwarderTargetPrefix.size()) != kForwarderTargetPrefix) {
+		*gamePath = target;
+		const Path path(*gamePath);
+		return path.Type() != PathType::NATIVE || File::Exists(path) || fail("The game used by this forwarder could not be found.");
+	}
 	const std::string_view encoded = target.substr(kForwarderTargetPrefix.size());
 	const size_t typeEnd = encoded.find(':');
 	const size_t idEnd = typeEnd == std::string_view::npos ? std::string_view::npos : encoded.find(':', typeEnd + 1);

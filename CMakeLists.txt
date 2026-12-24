@@ -1214,9 +1214,6 @@ else()
 			UI/SwitchLibrary.cpp
 			UI/SwitchPicture.h
 			UI/SwitchPicture.cpp
-			UI/SwitchForwarderInstaller.h
-			UI/SwitchForwarderInstaller.cpp
-			UI/SwitchForwarderStructs.h
 			UI/SwitchImagePicker.h
 			UI/SwitchImagePicker.cpp
 			UI/SwitchSteamGridDB.h
@@ -1234,6 +1231,7 @@ else()
 			# kaiHEN's JIT provider (libounce's jit* functions reference it weakly).
 			list(APPEND targetExtraLibs kaihen)
 		else()
+			list(APPEND targetExtra UI/SwitchForwarderInstaller.h UI/SwitchForwarderInstaller.cpp UI/SwitchForwarderStructs.h)
 			list(APPEND targetExtraLibs libusbhsfs)
 		endif()
 	endif()

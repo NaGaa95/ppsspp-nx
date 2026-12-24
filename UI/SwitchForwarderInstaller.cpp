@@ -1,10 +1,11 @@
 #include "ppsspp_config.h"
 
-#if PPSSPP_PLATFORM(SWITCH)
+#if PPSSPP_PLATFORM(SWITCH)  // (not the Switch 2, where kaiHEN only starts homebrew from its loader)
 
 #include "UI/SwitchForwarderInstaller.h"
 #include "UI/SwitchForwarderStructs.h"
 #include "UI/SwitchLibrary.h"
+#include "UI/SwitchPicture.h"
 
 #include <algorithm>
 #include <cctype>
@@ -644,11 +645,7 @@ void patch_nacp(NacpStruct &nacp, const std::string &name, const std::string &au
 			--length;
 		std::memcpy(destination, source.data(), length);
 	};
-#if defined(__SWITCH2__)
-	for (auto &lang : nacp.lang_data.lang) {  // (libounce's NACP layout)
-#else
 	for (auto &lang : nacp.lang) {
-#endif
 		if (!name.empty())
 			copyText(lang.name, sizeof(lang.name), name);
 		if (!author.empty())
@@ -705,24 +702,10 @@ bool makeNacpIcon(const std::vector<uint8_t> &source, std::vector<u8> &out) {
 	if (source.empty() || !image.LoadTextureLevelsFromFileData(source.data(), source.size()))
 		return false;
 
-	const int sourceWidth = image.width[0];
-	const int sourceHeight = image.height[0];
-	const int crop = std::min(sourceWidth, sourceHeight);
-	const int offsetX = (sourceWidth - crop) / 2;
-	const int offsetY = (sourceHeight - crop) / 2;
-	std::vector<uint8_t> rgb(256 * 256 * 3);
-	for (int y = 0; y < 256; ++y) {
-		const int sourceY = offsetY + std::min(crop - 1, y * crop / 256);
-		for (int x = 0; x < 256; ++x) {
-			const int sourceX = offsetX + std::min(crop - 1, x * crop / 256);
-			const uint8_t *pixel = image.levels[0] + ((size_t)sourceY * sourceWidth + sourceX) * 4;
-			uint8_t *destination = rgb.data() + ((size_t)y * 256 + x) * 3;
-			destination[0] = pixel[0];
-			destination[1] = pixel[1];
-			destination[2] = pixel[2];
-		}
-	}
+	const std::vector<uint8_t> rgb = SwitchPicture::HomeMenuIcon(image.levels[0], image.width[0], image.height[0]);
 	image.Free();
+	if (rgb.empty())
+		return false;
 
 	out.resize(0x20000);
 	int outputSize = (int)out.size();
@@ -1269,15 +1252,6 @@ bool SwitchForwarder_Create(const std::string &gamePath, const std::string &name
 							const std::vector<uint8_t> &iconData, std::string *error) {
 	if (error)
 		error->clear();
-#if defined(__SWITCH2__)
-	// No HOME menu shortcuts: kaiHEN starts homebrew only from its loader (and ns, ncm, spl stay closed).
-	(void)name;
-	(void)author;
-	(void)iconData;
-	if (error)
-		*error = "HOME menu shortcuts are not available on the Switch 2.";
-	return false;
-#else
 	if (gamePath.size() >= FS_MAX_PATH || gamePath.find_first_of("\"\r\n") != std::string::npos) {
 		if (error)
 			*error = "The game path cannot be used by a forwarder.";
@@ -1345,7 +1319,6 @@ bool SwitchForwarder_Create(const std::string &gamePath, const std::string &name
 		*error = message;
 	}
 	return false;
-#endif
 }
 
 #endif

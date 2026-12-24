@@ -103,7 +103,9 @@ SDLJoystick *joystick = NULL;
 #include "SDL/SwitchThreads.h"
 #include "Common/GPU/Vulkan/SwitchLSFG.h"
 #include "Common/GPU/Deko3D/DekoContext.h"
+#if !defined(__SWITCH2__)
 #include "UI/SwitchForwarderInstaller.h"
+#endif
 #include "UI/SwitchLibrary.h"
 #include "UI/SwitchUpdate.h"
 #include "Common/SwitchSaltyNX.h"
@@ -204,6 +206,7 @@ static std::string g_restartParams;
 static std::string g_switchExecutablePath;
 // The game PPSSPP was started with, as a forwarder does.
 static std::string g_switchBootParams;
+extern std::string g_switchBootError;
 
 // Frame generation as the game about to boot has it, which its own config can decide.
 static bool SwitchBootGameFrameGeneration(bool *outFp16 = nullptr) {
@@ -2527,7 +2530,9 @@ int main(int argc, char *argv[]) {
 #endif
 	}
 	SwitchUpdate_SetExecutablePath(g_switchExecutablePath);
+#if !defined(__SWITCH2__)
 	SwitchForwarder_SetExecutablePath(g_switchExecutablePath);
+#endif
 	std::string updateRecoveryError;
 	if (!SwitchUpdate_RecoverInstallation(&updateRecoveryError)) {
 		fprintf(stderr, "Update recovery failed: %s\n", updateRecoveryError.c_str());
@@ -2546,14 +2551,15 @@ int main(int argc, char *argv[]) {
 		g_nxlinkSocket = nxlinkStdio();
 	}
 #if PPSSPP_PLATFORM(SWITCH)
-	std::string forwarderLaunchError;
 	if (!cmdLineOptions.bootFilenames.empty()) {
 		std::string gamePath;
-		if (SwitchLibrary::ResolveForwarderTarget(cmdLineOptions.bootFilenames[0], &gamePath, &forwarderLaunchError)) {
+		if (SwitchLibrary::ResolveForwarderTarget(cmdLineOptions.bootFilenames[0], &gamePath, &g_switchBootError)) {
 			cmdLineOptions.bootFilenames[0] = std::move(gamePath);
 		} else {
-			fprintf(stderr, "Forwarder launch failed: %s\n", forwarderLaunchError.c_str());
+			// The launcher opens instead, and shows it
+			fprintf(stderr, "Forwarder launch failed: %s\n", g_switchBootError.c_str());
 			cmdLineOptions.bootFilenames.clear();
+			g_switchBootParams.clear();
 		}
 	}
 #endif

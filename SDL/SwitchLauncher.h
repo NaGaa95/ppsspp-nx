@@ -9,7 +9,6 @@
 #include <string>
 #include <optional>
 
-class Screen;
 class Path;
 
 namespace SwitchLauncher {
@@ -26,7 +25,8 @@ struct Result {
 
 // Runs before the emulator owns a graphics context. All SDL textures are released
 // before returning, so Mesa and the native renderer never share a live window.
-Result Run();
+// startError: why a HOME shortcut could not start its game, if that is how this got here.
+Result Run(const std::string &startError);
 void RecordLaunch(const Path &path);
 
 } // namespace SwitchLauncher

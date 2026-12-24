@@ -41,12 +41,10 @@
 #include <thread>
 #include <vector>
 
-
 #include "ext/imgui/imgui.h"
 #include "ext/imgui/imgui_internal.h"
 #include "ext/imgui/imgui_impl_thin3d.h"
 #include "ext/imgui/imgui_impl_platform.h"
-
 
 #if defined(_WIN32)
 #include "Windows/WindowsAudio.h"
@@ -511,7 +509,6 @@ void renderImDebugger(Draw::DrawContext *draw) {
 	}
 }
 
-
 static std::vector<std::function<void()>> &g_pendingClosures = *new std::vector<std::function<void()>>();
 
 AudioBackend *g_audioBackend = nullptr;
@@ -523,6 +520,9 @@ static Promise<bool> *g_iconCacheLoad;
 
 // globals
 Path boot_filename;
+#if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
+std::string g_switchBootError;  // why the game of a HOME shortcut could not be started
+#endif
 
 // Archives that LaunchFile() in MainScreen.cpp opens an install screen for, rather than booting.
 static bool IsInstallableArchive(const Path &path) {
@@ -1014,7 +1014,7 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 	std::optional<bool> launcherUmdAutoboot;
 	if (boot_filename.empty()) {
 		g_gameInfoCache = new GameInfoCache();
-		const auto launch = SwitchLauncher::Run();
+		const auto launch = SwitchLauncher::Run(g_switchBootError);
 		if (launch.action == SwitchLauncher::Action::Launch) {
 			boot_filename = Path(launch.path);
 			boot_mountIso = Path(launch.mountIso);
@@ -1116,7 +1116,6 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 #endif
 
 	g_screenManager->SetBackgroundOverlayScreens(new BackgroundScreen(), new OSDOverlayScreen());
-
 
 	// Easy testing
 	// screenManager->push(new GPUDriverTestScreen());
@@ -1468,7 +1467,6 @@ void NativeFrame(GraphicsContext *graphicsContext) {
 		textLanguage = g_Config.sLanguageIni;
 	}
 #endif
-
 
 	g_GameManager.Update();
 

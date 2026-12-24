@@ -95,7 +95,9 @@
 #include "UI/CwCheatScreen.h"
 #include "UI/FirmwareScreen.h"
 #include "UI/GameInfoCache.h"
+#if !defined(__SWITCH2__)
 #include "UI/SwitchForwarderInstaller.h"
+#endif
 #include "UI/SwitchLibrary.h"
 #include "UI/SwitchPicture.h"
 #include "UI/SwitchSteamGridDB.h"
@@ -723,6 +725,7 @@ private:
 class Launcher {
 public:
 	~Launcher();
+	explicit Launcher(std::string startError) : startError_(std::move(startError)) {}
 	Result Run();
 
 private:
@@ -827,9 +830,11 @@ private:
 	void GameContent(Entry &entry);
 	void CaptureBinding(int key, bool replace = true, int index = -1);
 	void PerGameSettings(Entry &entry);
+#if !defined(__SWITCH2__)
 	void CreateShortcut(Entry &entry);
 	void AppletInstaller();
 	bool PickShortcutIcon(Entry &entry, std::string *path);
+#endif
 	void Settings();
 	void AchievementSettings(Entry *entry = nullptr);
 	void FirmwareSettings();
@@ -998,6 +1003,7 @@ private:
 	bool presentFailureLogged_ = false;
 	uint64_t startedAt_ = 0, inputAt_ = 0;
 	Result result_;
+	std::string startError_;
 #if defined(__SWITCH2__)
 	// Minus on the game: it starts with a GameShare session
 	bool gameShare_ = false;
@@ -1822,6 +1828,15 @@ void Launcher::LaunchXMB() {
 }
 
 void Launcher::LaunchFile(const Path &path) {
+	for (const auto &share : SwitchLibrary::GetSmbShares()) {
+		if (startsWith(path.ToString(), SwitchStorage::SmbRootPath(share.id)) && !ConnectShare(share)) {
+			return;
+		}
+	}
+	if (!File::Exists(path)) {
+		Message("Error loading file", path.ToVisualString());
+		return;
+	}
 	const std::string extension = Lower(path.GetFileExtension());
 	if (extension == ".zip" || extension == ".7z" || extension == ".pkg") {
 		if (!Ask("Install content", path.GetFilename())) {
@@ -7046,7 +7061,9 @@ void Launcher::GameMenu(Entry &entry) {
 								 }
 							 }});
 		}
+#if !defined(__SWITCH2__)
 		items.push_back({"I_QM_HOME", INK, Tr("Create HOME shortcut"), [&] { CreateShortcut(entry); }});
+#endif
 		items.push_back({"I_QM_BROOM", INK, Tr("Clear shader caches"), [&] {
 							 if (!Ask("Clear shader caches?", entry.title) || !EnsureGameInfo(entry)) {
 								 return;
@@ -8281,6 +8298,8 @@ void Launcher::GameContent(Entry &entry) {
 		 -1, {&entry});
 }
 
+#if !defined(__SWITCH2__)
+// (kaiHEN only starts homebrew from its loader on the Switch 2)
 bool Launcher::PickShortcutIcon(Entry &entry, std::string *path) {
 	std::vector<SteamGridDBArtwork> icons;
 	auto localFile = [&] {
@@ -8526,6 +8545,7 @@ void Launcher::AppletInstaller() {
 		Present();
 	}
 }
+#endif
 
 Result Launcher::Run() {
 	File::CreateFullPath(Path(CONFIG_PATH).NavigateUp());
@@ -8538,13 +8558,15 @@ Result Launcher::Run() {
 		return {Action::Quit};
 	}
 #if !defined(__SWITCH2__)
-	// (kaiHEN only starts homebrew from its loader on the Switch 2, so there is nothing to install)
 	if (System_GetPropertyBool(SYSPROP_APPLET_MODE)) {
 		AppletInstaller();
 		return {Action::Quit};
 	}
 #endif
 	backdrop_ = [this] { DrawLibrary(); };
+	if (!startError_.empty()) {
+		Message("Error loading file", Tr(startError_));
+	}
 	while (Frame()) {
 		if (libraryGeneration_ != SwitchLibrary::Generation()) {
 			LoadLibrary();
@@ -8758,10 +8780,10 @@ Result Launcher::Run() {
 
 } // namespace
 
-Result Run() {
+Result Run(const std::string &startError) {
 	// Closed from the HOME Menu, a program ends where it is. With the lock, appletMainLoop() says so and the settings are saved first.
 	appletLockExit();
-	const Result result = Launcher().Run();
+	const Result result = Launcher(startError).Run();
 	appletUnlockExit();
 	return result;
 }
