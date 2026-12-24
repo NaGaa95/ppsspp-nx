@@ -544,10 +544,8 @@ struct RowPage {
 // The settings while they're open: their categories, next to the page of the selected one.
 struct Rail {
 	struct Category {
-		Category(const char *icon, UiText label, std::function<void()> open)
-			: icon(icon), label((std::string_view)label), open(std::move(open)) {}
 		const char *icon;
-		std::string label;
+		const char *label;
 		std::function<void()> open;
 	};
 	enum Focus { PAGE, CATEGORIES, SCOPE };
@@ -1565,16 +1563,25 @@ void Launcher::EditCheats(Entry &entry) {
 	}
 	CWCheatEngine engine(entry.id);
 	engine.CreateCheatFile();
+	// The number of lines, -1 after an error
+	auto import = [&](const Path &database) {
+		int count = 0;
+		bool ok = false;
+		Busy("Import Cheats", [&](const auto &) { ok = ImportCheatsFromDatabase(database, entry.id, engine.CheatFilename(), &count); }, false);
+		g_Config.bReloadCheats = true;
+		if (!ok) {
+			Message("Import Cheats", "Could not import cheats for this game.");
+		}
+		return ok ? count : -1;
+	};
 	Rows("Cheat database", [&] {
 		return std::vector<Row>{
 			{"Import Cheats", ">",
 			 [&](int) {
-				 int count = 0;
-				 const bool ok =
-					 ImportCheatsFromDatabase(GetSysDirectory(DIRECTORY_CHEATS) / "cheat.db", entry.id, engine.CheatFilename(), &count);
-				 Message("Import Cheats",
-						 ok ? StringFromFormat("Imported %d cheat lines", count) : "Could not import cheats for this game.");
-				 g_Config.bReloadCheats = true;
+				 const int count = import(GetSysDirectory(DIRECTORY_CHEATS) / "cheat.db");
+				 if (count >= 0) {
+					 Message("Import Cheats", StringFromFormat(Tr("Imported %d cheat lines").data(), count));
+				 }
 			 }},
 			{"Import cheat file", ">",
 			 [&](int) {
@@ -1582,11 +1589,7 @@ void Launcher::EditCheats(Entry &entry) {
 				 if (file.empty()) {
 					 return;
 				 }
-				 int count = 0;
-				 if (!ImportCheatsFromDatabase(Path(file), entry.id, engine.CheatFilename(), &count)) {
-					 Message("Import Cheats", "Could not import cheats for this game.");
-				 }
-				 g_Config.bReloadCheats = true;
+				 import(Path(file));
 			 }},
 			{"Edit Cheat File", ">",
 			 [&](int) {
@@ -4348,7 +4351,7 @@ int Launcher::Rows(UiText rawtitle, const std::function<std::vector<Row>()> &bui
 // The settings' header and categories. page is the title of a page inside a category, if one is open.
 void Launcher::DrawRail(std::string_view page) {
 	Rail &rail = *rail_;
-	const std::string &category = rail.categories[rail.selected].label;
+	const std::string_view category = Tr(rail.categories[rail.selected].label);
 	if (page.empty()) {
 		PageHeader("Settings", rail.entry ? std::string_view(rail.entry->title) : Tr("All games"));
 	} else {
@@ -4377,7 +4380,7 @@ void Launcher::DrawRail(std::string_view page) {
 		const bool selected = i == rail.selected, focused = selected && rail.focus == Rail::CATEGORIES;
 		Round(tile.x, tile.y, tile.w, tile.h, 14, focused ? INK : selected ? TILE_SELECTED : TILE);
 		Symbol(rail.categories[i].icon, tile.x + 29, tile.y + tile.h / 2, 28, focused ? ON_INK : colors[i % std::size(colors)]);
-		const std::string &label = rail.categories[i].label;
+		const std::string_view label = Tr(rail.categories[i].label);
 		int size = 19;
 		while (size > 15 && TextWidth(label, size) > tile.w - 67) {
 			--size;
@@ -4490,7 +4493,7 @@ bool Launcher::Prompt(UiText rawtitle, std::string *value, bool password) {
 	}
 	swkbdConfigSetHeaderText(&keyboard, std::string(title).c_str());
 	swkbdConfigSetInitialText(&keyboard, value->c_str());
-	std::array<char, 1024> text{};
+	std::array<char, 2048> text{};  // up to 500 characters of three bytes
 	::Result rc = swkbdShow(&keyboard, text.data(), text.size());
 	swkbdClose(&keyboard);
 	repeatDirection_ = 0;
@@ -5312,10 +5315,9 @@ void Launcher::Shaders() {
 	};
 	Rows("Post-processing and texture shaders", [&] {
 		std::vector<Row> rows;
-		for (size_t index = 0; index < g_Config.vPostShaderNames.size(); ++index) {
-			const std::string name = g_Config.vPostShaderNames[index];
+		for (const std::string &name : g_Config.vPostShaderNames) {
 			rows.push_back(
-				{shaderLabel(name), ">", [&, name, index](int) {
+				{shaderLabel(name), ">", [&, name](int) {
 					 Rows(shaderLabel(name), [&] {
 						 std::vector<Row> options;
 						 for (const auto *shader : GetPostShaderChain(name)) {
@@ -5342,18 +5344,16 @@ void Launcher::Shaders() {
 													[key, setting] { g_Config.mPostShaderSetting[key] = setting.value; }});
 							 }
 						 }
-						 options.push_back({"Move earlier", "", [&, index](int) {
-												if (index && index < g_Config.vPostShaderNames.size()) {
-													std::swap(g_Config.vPostShaderNames[index], g_Config.vPostShaderNames[index - 1]);
-												}
-												FixPostShaderOrder(&g_Config.vPostShaderNames);
-											}});
-						 options.push_back({"Move later", "", [&, index](int) {
-												if (index + 1 < g_Config.vPostShaderNames.size()) {
-													std::swap(g_Config.vPostShaderNames[index], g_Config.vPostShaderNames[index + 1]);
-												}
-												FixPostShaderOrder(&g_Config.vPostShaderNames);
-											}});
+						 auto move = [name](int distance) {
+							 auto &names = g_Config.vPostShaderNames;
+							 const auto it = std::find(names.begin(), names.end(), name);
+							 if (it != names.end() && it - names.begin() + distance >= 0 && names.end() - it > distance) {
+								 std::swap(*it, *(it + distance));
+							 }
+							 FixPostShaderOrder(&names);
+						 };
+						 options.push_back({"Move earlier", "", [move](int) { move(-1); }});
+						 options.push_back({"Move later", "", [move](int) { move(1); }});
 						 options.push_back({"Remove", "", [&, name](int) {
 												const auto it =
 													std::find(g_Config.vPostShaderNames.begin(), g_Config.vPostShaderNames.end(), name);
@@ -6585,12 +6585,13 @@ void Launcher::TexturePacks(Entry &entry) {
 	}
 	const Path directory = GetSysDirectory(DIRECTORY_TEXTURES) / entry.id;
 	Rows("Texture packs", [&] {
+		const bool installed = File::Exists(directory / "textures.ini") || File::Exists(directory / "textures.zip");
 		return std::vector<Row>{
 			{"Replace textures", Toggle{g_Config.bReplaceTextures},
 			 [&](int) { g_Config.bReplaceTextures = !g_Config.bReplaceTextures; }},
 			{"Save new textures", Toggle{g_Config.bSaveNewTextures},
 			 [&](int) { g_Config.bSaveNewTextures = !g_Config.bSaveNewTextures; }},
-			{"Browse texture pack", File::Exists(directory / "textures.ini") ? "Installed" : "No textures.ini",
+			{"Browse texture pack", installed ? "Installed" : "No textures.ini",
 			 [&](int) {
 				 File::CreateFullPath(directory);
 				 FileManager(directory);
@@ -8010,8 +8011,15 @@ bool Launcher::BeginGameConfig(Entry &entry) {
 	}
 	g_Config.Save("SwitchLauncher::BeforeGameSettings");
 	const bool isNew = !g_Config.HasGameConfig(entry.id);
-	g_Config.CreateGameConfig(entry.id);
+	if (isNew) {
+		// Saved at once: loading an empty file resets the controls and the shaders
+		g_Config.CreateGameConfig(entry.id);
+		g_Config.SaveGameConfig(entry.id, entry.title);
+	}
 	if (!g_Config.LoadGameConfig(entry.id)) {
+		if (g_Config.IsGameSpecific()) {
+			g_Config.UnloadGameConfig();
+		}
 		Message("Could not open game settings", "Check available storage and the permissions of the PSP configuration folder.");
 		return false;
 	}
@@ -8097,7 +8105,12 @@ void Launcher::Cheats(Entry &entry) {
 				 g_Config.bEnableCheats = !g_Config.bEnableCheats;
 				 g_Config.bReloadCheats = true;
 			 }},
-			{"Cheat database", ">", [&](int) { EditCheats(entry); }},
+			{"Cheat database", ">",
+			 [&](int) {
+				 EditCheats(entry);
+				 errors.clear();
+				 cheats = engine.FileInfo(&errors);
+			 }},
 		};
 		for (const CheatFileInfo &cheat : cheats) {
 			std::string_view title;
@@ -8733,7 +8746,10 @@ Result Launcher::Run() {
 } // namespace
 
 Result Run() {
-	Result result = Launcher().Run();
+	// Closed from the HOME Menu, a program ends where it is. With the lock, appletMainLoop() says so and the settings are saved first.
+	appletLockExit();
+	const Result result = Launcher().Run();
+	appletUnlockExit();
 	return result;
 }
 
