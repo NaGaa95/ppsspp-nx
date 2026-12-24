@@ -103,7 +103,6 @@ if(ANDROID OR WIN32 OR (UNIX AND NOT ARM_NO_VULKAN) OR USE_LIBNX)
 	set(VULKAN ON)
 endif()
 
-
 if(CMAKE_CXX_COMPILER MATCHES "webos" OR
    CMAKE_CXX_COMPILER MATCHES "starfish")
 	set(WEBOS ON)
@@ -115,8 +114,6 @@ include(CheckCXXSourceCompiles)
 include(GNUInstallDirs)
 
 if(USE_LIBNX)
-	# Discard the frontend selector from older build directories. Switch always uses SDL.
-	unset(SWITCH_SDL_LAUNCHER CACHE)
 	add_compile_definitions(ASSETS_DIR="romfs:/")
 else()
 	add_compile_definitions(ASSETS_DIR="${CMAKE_INSTALL_FULL_DATADIR}/ppsspp/assets/")
@@ -576,7 +573,6 @@ if(SDL_LIB_TARGET AND NOT USE_LIBNX AND NOT MACOSX)
 	endif()
 endif()
 
-
 include(FindThreads)
 
 if(APPLE)
@@ -896,7 +892,6 @@ if(NOT MSVC)
 	endif()
 endif()
 
-
 find_package(LIBZIP)
 if(LIBZIP_FOUND AND USE_SYSTEM_LIBZIP)
 	include_directories(${LIBZIP_INCLUDE_DIRS})
@@ -1092,7 +1087,6 @@ else()
 	include_directories(ext/libpng17)
 endif()
 
-
 set(targetExtra)
 set(targetExtraLibs)
 
@@ -1221,15 +1215,15 @@ else()
 			UI/SwitchForwarderInstaller.h
 			UI/SwitchForwarderInstaller.cpp
 			UI/SwitchForwarderStructs.h
-			UI/SwitchForwarderScreen.h
-			UI/SwitchForwarderScreen.cpp
+			UI/SwitchImagePicker.h
+			UI/SwitchImagePicker.cpp
 			UI/SwitchSteamGridDB.h
 			UI/SwitchSteamGridDB.cpp
 			UI/SwitchUpdate.h
 			UI/SwitchUpdateRelease.h
 			UI/SwitchUpdate.cpp)
 		list(APPEND targetExtra SDL/SwitchAudio.h SDL/SwitchAudio.cpp SDL/SwitchGameShare.h SDL/SwitchGameShare.cpp SDL/SwitchLauncher.h SDL/SwitchLauncher.cpp SDL/SwitchText.h SDL/SwitchText.cpp SDL/SwitchTextDrawer.h SDL/SwitchTextDrawer.cpp SDL/SwitchThreads.h SDL/SwitchThreads.cpp)
-		set_property(SOURCE SDL/SDLMain.cpp SDL/SwitchLauncher.cpp SDL/SwitchText.cpp UI/SwitchUpdate.cpp UI/SwitchForwarderScreen.cpp APPEND PROPERTY COMPILE_DEFINITIONS PPSSPP_SWITCH_SDL_LAUNCHER)
+		set_property(SOURCE SDL/SDLMain.cpp SDL/SwitchLauncher.cpp APPEND PROPERTY COMPILE_DEFINITIONS PPSSPP_SWITCH_SDL_LAUNCHER)
 		find_package(PkgConfig REQUIRED)
 		pkg_check_modules(SWITCH_TEXT REQUIRED IMPORTED_TARGET freetype2 harfbuzz fribidi)
 		list(APPEND targetExtraLibs PkgConfig::SWITCH_TEXT)

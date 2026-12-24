@@ -50,7 +50,7 @@
 #include "GPU/Common/Overlay.h"
 #include "GPU/Common/PresentationCommon.h"
 #if PPSSPP_PLATFORM(SWITCH)
-#include "UI/SwitchLibraryScreen.h"
+#include "UI/SwitchImagePicker.h"
 #endif
 #if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
 #include "UI/SwitchQuickMenu.h"
@@ -618,7 +618,6 @@ void DisplayLayoutScreen::CreateViews() {
 				});
 			});
 		}
-
 
 		// No need for settings on the last one.
 		if (i == g_Config.vPostShaderNames.size())

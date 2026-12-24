@@ -53,11 +53,7 @@
 #include "UI/InstallPkgScreen.h"
 #include "UI/Background.h"
 #include "UI/GameBrowser.h"
-#if PPSSPP_PLATFORM(SWITCH) && defined(SDL)
-#include "UI/SwitchLibraryScreen.h"
 #if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
-#include "SDL/SwitchLauncher.h"
-#endif
 #include "Common/System/Request.h"
 #endif
 #include "Core/Config.h"
@@ -235,8 +231,7 @@ static bool IsTempPath(const Path &str) {
 }
 
 #if defined(PPSSPP_SWITCH_SDL_LAUNCHER)
-// Shared in-game screens return here after stopping emulation. The stock library
-// and its menu are not compiled into the independent SDL frontend.
+// In-game screens return here: back to the launcher.
 MainScreen::MainScreen(const Path &launchPath) : pendingLaunchPath_(launchPath) {}
 MainScreen::~MainScreen() = default;
 bool MainScreen::WantsTextInput() const { return false; }
@@ -276,7 +271,6 @@ bool MainScreen::WantsTextInput() const {
 	// We don't want to pop a software keyboard on the main screen, just for type-to-search.
 	return !System_GetPropertyBool(SYSPROP_KEYBOARD_IS_SOFT);
 }
-
 
 #if PPSSPP_PLATFORM(IOS)
 constexpr std::string_view getGamesUri = "https://www.ppsspp.org/getgames_ios/";
@@ -463,14 +457,9 @@ void MainScreen::CreateMainButtons(UI::LinearLayout *parent, bool portrait) {
 		if (System_GetPropertyBool(SYSPROP_HAS_FILE_BROWSER)) {
 			mainButtons->Add(new Choice(mm->T("Load", "Load...")))->OnClick.Handle(this, &MainScreen::OnLoadFile);
 		}
-#if PPSSPP_PLATFORM(SWITCH)
-		mainButtons->Add(new Choice(mm->T("Library")))->OnClick.Handle(this, &MainScreen::OnLibrary);
-#endif
 		mainButtons->Add(new Choice(mm->T("Game Settings", "Settings")))->OnClick.Handle(this, &MainScreen::OnGameSettings);
 		mainButtons->Add(new Choice(mm->T("About PPSSPP")))->OnClick.Handle(this, &MainScreen::OnCredits);
-#if !PPSSPP_PLATFORM(SWITCH)
 		mainButtons->Add(new Choice(mm->T("www.ppsspp.org")))->OnClick.Handle(this, &MainScreen::OnPPSSPPOrg);
-#endif
 
 		if (showGold) {
 			Choice *gold = mainButtons->Add(new Choice(System_GetPropertyBool(SYSPROP_APP_GOLD) ? std::string_view("PPSSPP Gold") : mm->T("Buy PPSSPP Gold")));
@@ -541,13 +530,8 @@ void MainScreen::CreateViews() {
 
 	Button *focusButton = nullptr;
 	if (hasStorageAccess) {
-#if PPSSPP_PLATFORM(SWITCH)
-		CreateBrowserTab(Path("!LIBRARY"), "Games", "", "", BrowseFlags::NONE, &g_Config.iGameBrowserView2, &g_Config.fGameListScrollPosition);
-		CreateBrowserTab(GetSysDirectory(DIRECTORY_GAME), "Homebrew & Demos", "", "", BrowseFlags::HOMEBREW_STORE, &g_Config.iGameBrowserView3, &g_Config.fHomebrewScrollPosition);
-#else
 		CreateBrowserTab(Path(g_Config.currentDirectory), "Games", "How to get games", getGamesUri, BrowseFlags::STANDARD, &g_Config.iGameBrowserView2, &g_Config.fGameListScrollPosition);
 		CreateBrowserTab(GetSysDirectory(DIRECTORY_GAME), "Homebrew & Demos", "How to get homebrew & demos", getHomebrewUri, BrowseFlags::HOMEBREW_STORE, &g_Config.iGameBrowserView3, &g_Config.fHomebrewScrollPosition);
-#endif
 
 		if (g_Config.bRemoteTab && !g_Config.sLastRemoteISOServer.empty()) {
 			Path remotePath(FormatRemoteISOUrl(g_Config.sLastRemoteISOServer.c_str(), g_Config.iLastRemoteISOPort, RemoteSubdir().c_str()));
@@ -871,12 +855,6 @@ void MainScreen::OnLoadFile(UI::EventParams &e) {
 			System_PostUIMessage(UIMessage::REQUEST_GAME_BOOT, value);
 		});
 	}
-}
-
-void MainScreen::OnLibrary(UI::EventParams &e) {
-#if PPSSPP_PLATFORM(SWITCH)
-	screenManager()->push(new SwitchLibraryScreen());
-#endif
 }
 
 void MainScreen::DrawBackground(UIContext &dc) {
