@@ -409,6 +409,17 @@ s64 PS1EbootFileLoader::SourceFilesSize() {
 	return size;
 }
 
+std::vector<Path> PS1EbootFileLoader::SourceFiles() const {
+	std::vector<Path> files;
+	for (const std::unique_ptr<FileLoader> &file : files_) {
+		files.push_back(file->GetPath());
+	}
+	if (!sheet_.empty()) {
+		files.push_back(sheet_);
+	}
+	return files;
+}
+
 int PS1EbootFileLoader::AddFile(const Path &path) {
 	FileLoader *loader = ConstructFileLoader(path);
 	if (!loader || !loader->Exists()) {

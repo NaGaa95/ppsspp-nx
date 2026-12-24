@@ -150,6 +150,22 @@ bool GameInfo::Delete() {
 			g_recentFiles.Clean();
 			return true;
 		}
+	case IdentifiedFileType::PSX_ISO:
+		{
+			// A disc image, or a cue sheet or similar with the files it names.
+			std::vector<Path> files = PS1EbootFileLoader(filePath_).SourceFiles();
+			if (std::find(files.begin(), files.end(), filePath_) == files.end()) {
+				files.push_back(filePath_);
+			}
+			for (const Path &file : files) {
+				INFO_LOG(Log::System, "Deleting file %s", file.c_str());
+				MoveFileToTrashOrDelete(file);
+			}
+			g_recentFiles.Remove(filePath_.ToString());
+			return true;
+		}
+	case IdentifiedFileType::PSP_PBP:
+	case IdentifiedFileType::PSP_PS1_PBP:
 	case IdentifiedFileType::PSP_ELF:
 	case IdentifiedFileType::UNKNOWN_BIN:
 	case IdentifiedFileType::UNKNOWN_ELF:

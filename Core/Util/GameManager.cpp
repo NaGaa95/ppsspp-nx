@@ -131,6 +131,7 @@ void GameManager::UninstallGame(const std::string &name) {
 	INFO_LOG(Log::HLE, "Uninstalling '%s'", gameDir.c_str());
 	if (!File::Exists(gameDir)) {
 		ERROR_LOG(Log::HLE, "Game '%s' not installed, cannot uninstall", name.c_str());
+		InstallDone();
 		return;
 	}
 	g_OSD.SetProgressBar("install", st->T("Uninstall"), 0.0f, 0.0f, 0.0f, 0.1f);
@@ -263,6 +264,7 @@ void GameManager::InstallZipContents(ZipFileTask task) {
 	AndroidJNIThreadContext context;  // Destructor detaches.
 	if (!File::Exists(task.fileName)) {
 		ERROR_LOG(Log::HLE, "Game file '%s' doesn't exist", task.fileName.c_str());
+		SetInstallError(I18NCat::SYSTEM, "Unable to open zip file");
 		return;
 	}
 
@@ -731,7 +733,6 @@ bool GameManager::ExtractZipContents(struct zip *z, const Path &dest, const ZipF
 	int64_t allBytes = 0;
 	int64_t bytesCopied = 0;
 
-
 	// Reject parent-directory ("..") components both before and after removing
 	// the archive's common prefix. Either form could escape the destination.
 	auto fileAllowed = [&](const char *fn) {
@@ -860,7 +861,6 @@ bail:
 bool GameManager::InstallMemstickZip(const Path &zipfile, const Path &dest, const ZipFileInfo &info) {
 	size_t allBytes = 0;
 	size_t bytesCopied = 0;
-
 
 	// Not using File::Copy() so we can report progress.
 	FILE *inf = File::OpenCFile(zipfile, "rb");

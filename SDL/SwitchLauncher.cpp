@@ -62,6 +62,7 @@
 #include <chrono>
 #include "Core/HLE/sceCtrl.h"
 #include "Core/HLE/sceUtility.h"
+#include "Common/File/VFS/SevenZipFileReader.h"
 #include "Common/File/VFS/VFS.h"
 #include "Core/KeyMapDefaults.h"
 #include "SDL/SDLJoystick.h"
@@ -121,32 +122,23 @@ size_t TextBudget(float fontScale) {
 	return (size_t)((float)MAX_TEXT_BYTES * scale * scale);
 }
 
-bool LoadLauncherConfig(IniFile &config) { return config.Load(Path(CONFIG_PATH)) || config.Load(Path(std::string(CONFIG_PATH) + ".bak")); }
+bool LoadLauncherConfig(IniFile &config) {
+	return config.Load(Path(CONFIG_PATH)) || config.Load(Path(std::string(CONFIG_PATH) + SwitchStorage::kReplacedSuffix));
+}
 
 bool WriteLauncherConfig(IniFile &config) {
-	const Path target(CONFIG_PATH);
 	const Path temporary(std::string(CONFIG_PATH) + ".tmp");
-	const Path backup(std::string(CONFIG_PATH) + ".bak");
-	if (!config.Save(temporary)) {
-		return false;
+	return config.Save(temporary) && SwitchStorage::RenameOver(temporary, Path(CONFIG_PATH));
+}
+
+// A complete new version of a file in place of the old one.
+bool ReplaceFile(const Path &path, std::string_view data) {
+	const Path temporary(path.ToString() + ".tmp");
+	if (File::WriteDataToFile(false, data.data(), data.size(), temporary) && SwitchStorage::RenameOver(temporary, path)) {
+		return true;
 	}
-	// Horizon's rename does not replace an existing file. Keep the old file until commit.
-	if (File::Exists(target)) {
-		if (File::Exists(backup) && !File::Delete(backup)) {
-			return false;
-		}
-		if (!File::Rename(target, backup)) {
-			return false;
-		}
-	}
-	if (!File::Rename(temporary, target)) {
-		if (File::Exists(backup)) {
-			File::Rename(backup, target);
-		}
-		return false;
-	}
-	File::Delete(backup);
-	return true;
+	File::Delete(temporary, true);
+	return false;
 }
 
 std::string Lower(std::string value) {
@@ -252,6 +244,15 @@ std::string StableGameIdentity(const Path &path) {
 	}
 	// Normalize the native relative path before USB/SMB forwarders hex-encode it.
 	return SwitchLibrary::MakeForwarderTarget(Path(NormalizeLibraryPath(path.ToString())));
+}
+
+// What is in a folder but its hidden files, by name.
+std::vector<File::FileInfo> FolderEntries(const Path &folder) {
+	std::vector<File::FileInfo> entries;
+	SwitchStorage::ListFolder(folder, &entries);
+	entries.erase(std::remove_if(entries.begin(), entries.end(), [](const auto &entry) { return entry.name[0] == '.'; }), entries.end());
+	std::sort(entries.begin(), entries.end());
+	return entries;
 }
 
 bool SameOrBelow(const Path &source, const Path &target) {
@@ -1470,11 +1471,10 @@ void Launcher::GameInformation(Entry &entry) {
 
 void Launcher::Savestates(Entry *entry) {
 	Cards("Save states", [&] {
-		std::vector<File::FileInfo> files;
-		File::GetFilesInDir(GetSysDirectory(DIRECTORY_SAVESTATE), &files, "ppst:");
 		std::vector<Card> cards;
-		for (const auto &file : files) {
-			if (entry && !entry->id.empty() && file.name.rfind(entry->id, 0) != 0) {
+		for (const auto &file : FolderEntries(GetSysDirectory(DIRECTORY_SAVESTATE))) {
+			if (file.isDirectory || file.fullName.GetFileExtension() != ".ppst" ||
+				(entry && !entry->id.empty() && file.name.rfind(entry->id, 0) != 0)) {
 				continue;
 			}
 			Card card;
@@ -1567,8 +1567,7 @@ void Launcher::EditCheats(Entry &entry) {
 					 updated += line + "\n";
 				 }
 				 if (updated != contents && Ask("Save cheat file?", entry.title)) {
-					 const Path temp(engine.CheatFilename().ToString() + ".tmp");
-					 if (!File::WriteStringToFile(false, updated, temp) || !File::Rename(temp, engine.CheatFilename())) {
+					 if (!ReplaceFile(engine.CheatFilename(), updated)) {
 						 Message("Could not save cheat", entry.title);
 					 }
 					 g_Config.bReloadCheats = true;
@@ -1590,8 +1589,7 @@ void Launcher::EditCheats(Entry &entry) {
 				 if (File::Exists(path) && !Ask("Replace cheat database?", path.ToVisualString())) {
 					 return;
 				 }
-				 const Path temporary(path.ToString() + ".tmp");
-				 if (!File::WriteStringToFile(false, data, temporary) || !File::Rename(temporary, path)) {
+				 if (!ReplaceFile(path, data)) {
 					 Message("Download failed", path.ToVisualString());
 				 }
 			 }},
@@ -1780,7 +1778,14 @@ void Launcher::LaunchFile(const Path &path) {
 			ZipFileTask task{};
 			task.url = path;
 			task.fileName = path;
+			task.destination = path.NavigateUp();
 			task.deleteAfter = false;
+			if (extension == ".7z") {
+				task.zipFileInfo.emplace();
+				if (std::unique_ptr<SevenZipFileReader> archive{SevenZipFileReader::Create(path, "")}) {
+					DetectArchiveContents(archive.get(), &*task.zipFileInfo);
+				}
+			}
 			started = g_GameManager.InstallZipOnThread(task);
 		}
 		if (!started) {
@@ -4897,15 +4902,12 @@ std::string Launcher::Browse(Path directory, bool folder, bool images, bool mana
 			reload = false;
 			files.clear();
 			rows.clear();
-			File::GetFilesInDir(directory, &files);
+			files = FolderEntries(directory);
 			if (!manage) {
 				RemoveDescribedDiscImages(&files);
 			}
 			files.erase(std::remove_if(files.begin(), files.end(),
 									   [&](const auto &file) {
-										   if (file.name == "." || file.name == "..") {
-											   return true;
-										   }
 										   if (file.isDirectory || manage) {
 											   return false;
 										   }
@@ -6741,12 +6743,8 @@ void Launcher::DownloadArtwork(Entry &entry, bool background) {
 				if (status != SteamGridDBResult::OK || cancel) {
 					return;
 				}
-				const Path output(std::string(ART_DIRECTORY) + "/" + entry.key + (backdrop ? ".background.png" : ".cover.png"));
-				const Path temporary(output.ToString() + ".tmp");
-				saved = File::WriteDataToFile(false, data.data(), data.size(), temporary) && !cancel && File::Rename(temporary, output);
-				if (!saved) {
-					File::Delete(temporary);
-				}
+				saved = ReplaceFile(Path(std::string(ART_DIRECTORY) + "/" + entry.key + (backdrop ? ".background.png" : ".cover.png")),
+									std::string_view((const char *)data.data(), data.size()));
 			})) {
 			return;
 		}
@@ -6774,7 +6772,7 @@ void Launcher::ImportCover(Entry &entry) {
 		uint8_t *pixels = DecodeArtwork(data, &width, &height);
 		const Path output(std::string(ART_DIRECTORY) + "/" + entry.key + ".cover.png"), temporary(output.ToString() + ".tmp");
 		if (pixels && !cancel && pngSave(temporary, pixels, width, height, 4)) {
-			imported = !cancel && File::Rename(temporary, output);
+			imported = !cancel && SwitchStorage::RenameOver(temporary, output);
 		}
 		free(pixels);
 		if (!imported) {
@@ -6915,7 +6913,7 @@ void Launcher::GameMenu(Entry &entry) {
 								 "Clearing shader caches",
 								 [&](const auto &) {
 									 std::vector<File::FileInfo> files;
-									 cleared = File::GetFilesInDir(GetSysDirectory(DIRECTORY_APP_CACHE), &files);
+									 cleared = SwitchStorage::ListFolder(GetSysDirectory(DIRECTORY_APP_CACHE), &files);
 									 for (const auto &file : files) {
 										 if (!file.isDirectory && file.name.compare(0, id.size() + 1, id + ".") == 0) {
 											 cleared = File::Delete(file.fullName) && cleared;
@@ -6941,7 +6939,7 @@ void Launcher::GameMenu(Entry &entry) {
 								 bool ok = false;
 								 Busy("Deleting game", [&](const auto &) {
 									 entry.info->DisposeFileLoader();
-									 ok = entry.info->Delete();
+									 ok = entry.info->Delete() && !File::Exists(entry.path);
 								 });
 								 if (!ok) {
 									 Message("Could not delete game", entry.path.ToVisualString());
@@ -7046,26 +7044,7 @@ void Launcher::GameMenu(Entry &entry) {
 }
 
 bool Launcher::DeleteTree(const Path &path, const std::atomic<bool> &cancel) {
-	if (cancel || !path.CanNavigateUp()) {
-		return false;
-	}
-	struct stat st {};
-	if (lstat(path.c_str(), &st) != 0) {
-		return false;
-	}
-	if (!S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) {
-		return File::Delete(path);
-	}
-	std::vector<File::FileInfo> children;
-	if (!File::GetFilesInDir(path, &children)) {
-		return false;
-	}
-	for (const auto &child : children) {
-		if (!DeleteTree(child.fullName, cancel)) {
-			return false;
-		}
-	}
-	return !cancel && File::DeleteDir(path);
+	return !StorageParent(path).empty() && SwitchStorage::RemoveTree(path, &cancel);
 }
 
 bool Launcher::CopyTree(const Path &source, const Path &target, const std::atomic<bool> &cancel) {
@@ -7087,7 +7066,7 @@ bool Launcher::CopyTree(const Path &source, const Path &target, const std::atomi
 			return false;
 		}
 		std::vector<File::FileInfo> children;
-		if (!File::GetFilesInDir(source, &children)) {
+		if (!SwitchStorage::ListFolder(source, &children, &cancel)) {
 			return false;
 		}
 		for (const auto &child : children) {
@@ -7137,7 +7116,7 @@ bool Launcher::CopyTree(const Path &source, const Path &target, const std::atomi
 	ok = fclose(output) == 0 && ok && !cancel;
 	fclose(input);
 	if (ok) {
-		ok = File::Rename(temporary, target);
+		ok = SwitchStorage::RenameOver(temporary, target);
 	}
 	if (!ok) {
 		File::Delete(temporary);
@@ -7186,49 +7165,57 @@ void Launcher::FileActions(const Path &path) {
 		labels.emplace_back(Tr(label));
 		actions.push_back(std::move(action));
 	};
+	// Not a whole SD card, drive or share
+	const bool movable = !StorageParent(path).empty();
 	if (File::IsDirectory(path)) {
-		add(GameFolderIndex(path) >= 0 ? "Remove from library" : "Add to game library", [&] { ToggleGameFolder(path); });
+		if (path.ToString() != "/") {
+			add(GameFolderIndex(path) >= 0 ? "Remove from library" : "Add to game library", [&] { ToggleGameFolder(path); });
+		}
 	} else if (IsInstallable(path)) {
 		add("Install", [&] { LaunchFile(path); });
 	} else if (IsPlayable(path)) {
 		add("Launch", [&] { LaunchFile(path); });
 	}
-	add("Copy", [&] {
-		clipboard_ = path;
-		clipboardCut_ = false;
-		Message("Copied to clipboard", path.ToVisualString());
-	});
-	add("Cut", [&] {
-		clipboard_ = path;
-		clipboardCut_ = true;
-		Message("Ready to move", "Browse to the destination folder, then choose Paste.");
-	});
-	add("Rename", [&] {
-		std::string name = path.GetFilename();
-		if (!Prompt("Rename", &name) || name.empty() || name == "." || name == ".." || name.find_first_of("/\\:") != std::string::npos) {
-			return;
-		}
-		Path target = path.NavigateUp() / name;
-		if (File::Exists(target) || !File::Rename(path, target)) {
-			Message("Could not rename", "A file with that name may already exist, or the storage is read-only.");
-		}
-		if (File::Exists(target) && !File::Exists(path)) {
-			MoveLibraryState(path, target);
-		}
-		SwitchLibrary::RequestScan();
-	});
-	add("File information",
-		[&] { Message(path.GetFilename(), path.ToVisualString() + "\n\n" + NiceSizeFormat(File::GetFileSize(path))); });
-	add("Delete", [&] {
-		if (Ask("Permanently delete?", path.ToVisualString(), "Delete")) {
-			bool ok = false;
-			Busy("Deleting files", [&](const auto &cancel) { ok = DeleteTree(path, cancel); });
-			if (!ok) {
-				Message("Delete incomplete", "Some files could not be removed.");
+	if (movable) {
+		add("Copy", [&] {
+			clipboard_ = path;
+			clipboardCut_ = false;
+			Message("Copied to clipboard", path.ToVisualString());
+		});
+		add("Cut", [&] {
+			clipboard_ = path;
+			clipboardCut_ = true;
+			Message("Ready to move", "Browse to the destination folder, then choose Paste.");
+		});
+		add("Rename", [&] {
+			std::string name = path.GetFilename();
+			if (!Prompt("Rename", &name) || name.empty() || name == "." || name == ".." || name.find_first_of("/\\:") != std::string::npos) {
+				return;
+			}
+			Path target = path.NavigateUp() / name;
+			if (File::Exists(target) || !File::Rename(path, target)) {
+				Message("Could not rename", "A file with that name may already exist, or the storage is read-only.");
+			}
+			if (File::Exists(target) && !File::Exists(path)) {
+				MoveLibraryState(path, target);
 			}
 			SwitchLibrary::RequestScan();
-		}
-	});
+		});
+	}
+	add("File information",
+		[&] { Message(path.GetFilename(), path.ToVisualString() + "\n\n" + NiceSizeFormat(File::GetFileSize(path))); });
+	if (movable) {
+		add("Delete", [&] {
+			if (Ask("Permanently delete?", path.ToVisualString(), "Delete")) {
+				bool ok = false;
+				Busy("Deleting files", [&](const auto &cancel) { ok = DeleteTree(path, cancel); });
+				if (!ok) {
+					Message("Delete incomplete", "Some files could not be removed.");
+				}
+				SwitchLibrary::RequestScan();
+			}
+		});
+	}
 	const int selected = Choose(path.GetFilename(), labels, -1);
 	if (selected >= 0) {
 		actions[selected]();
@@ -8004,8 +7991,7 @@ void Launcher::Cheats(Entry &entry) {
 									return;
 								}
 								data[definition + 2] = cheat.enabled ? '0' : '1';
-								Path temporary(engine.CheatFilename().ToString() + ".tmp");
-								if (!File::WriteStringToFile(false, data, temporary) || !File::Rename(temporary, engine.CheatFilename())) {
+								if (!ReplaceFile(engine.CheatFilename(), data)) {
 									Message("Could not save cheat", cheat.name);
 								}
 								g_Config.bReloadCheats = true;
@@ -8059,9 +8045,7 @@ void Launcher::Savedata(Entry *entry) {
 			std::lock_guard<std::mutex> guard(entry->info->lock);
 			directories = entry->info->GetSaveDataDirectories();
 		} else {
-			std::vector<File::FileInfo> files;
-			File::GetFilesInDir(GetSysDirectory(DIRECTORY_SAVEDATA), &files);
-			for (const auto &file : files) {
+			for (const auto &file : FolderEntries(GetSysDirectory(DIRECTORY_SAVEDATA))) {
 				if (file.isDirectory) {
 					directories.push_back(file.fullName);
 				}

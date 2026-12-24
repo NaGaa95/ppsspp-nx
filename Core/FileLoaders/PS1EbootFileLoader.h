@@ -53,6 +53,7 @@ public:
 	s64 DiscSize() const { return (s64)numSectors_ * 2352; }
 	// The size of the files the disc is read from, including the cue sheet (or .ccd, .mds) describing them.
 	s64 SourceFilesSize();
+	std::vector<Path> SourceFiles() const;
 
 private:
 	struct Track {
