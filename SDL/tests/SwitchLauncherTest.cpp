@@ -54,33 +54,12 @@ int main() {
 	}
 	assert(games.size() == 2);
 
-	assert(LibraryPage(0, 1, 5, 2, 0, false) == 0);
-	assert(LibraryPage(3, -1, 5, 2, 25, false) == 3);
-	assert(LibraryPage(3, 1, 5, 2, 25, false) == 13);
-	assert(LibraryPage(18, 1, 5, 2, 23, false) == 22);
-	assert(LibraryPage(22, 1, 5, 2, 23, false) == 22);
-	assert(LibraryPage(22, -1, 5, 2, 23, false) == 12);
-	assert(LibraryPage(3, 1, 5, 2, 25, true) == 8);
-	assert(LibraryPage(23, 1, 5, 2, 25, true) == 24);
-	assert(LibraryPage(1, -1, 5, 2, 25, true) == 0);
-	assert(LibraryMove(11, 2, 6, 2, 25) == 11);
-	assert(LibraryMove(11, 1, 6, 2, 25) == 12);
-	assert(LibraryMove(12, -1, 6, 2, 25) == 11);
-	assert(LibraryMove(5, 2, 6, 2, 25) == 11);
-	assert(LibraryMove(24, 2, 6, 2, 25) == 24);
-	for (int columns = 3; columns <= 8; ++columns) {
-		for (int rows = 1; rows <= 3; ++rows) {
-			for (int count = 1; count <= 50; ++count) {
-				for (int selected = 0; selected < count; ++selected) {
-					for (int direction : {-2, 2}) {
-						const int next = LibraryMove(selected, direction, columns, rows, count);
-						assert(next >= 0 && next < count);
-						assert(next / (columns * rows) == selected / (columns * rows));
-					}
-				}
-			}
-		}
-	}
+	assert(LibraryPage(0, 1, 5, 2, 0) == 0);
+	assert(LibraryPage(3, -1, 5, 2, 25) == 3);
+	assert(LibraryPage(3, 1, 5, 2, 25) == 13);
+	assert(LibraryPage(18, 1, 5, 2, 23) == 22);
+	assert(LibraryPage(22, 1, 5, 2, 23) == 22);
+	assert(LibraryPage(22, -1, 5, 2, 23) == 12);
 	{
 		// The default grid: four wide icons side by side, three rows.
 		const LibraryGrid grid = LayoutLibraryGrid(std::vector<bool>(26, true), 4, 3, 28);

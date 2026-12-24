@@ -42,7 +42,6 @@
 #include "Common/Render/AtlasGen.h"
 #include "UI/UIAtlas.h"
 #include "ext/jpge/jpgd.h"
-#include "Common/Data/Encoding/Utf8.h"
 #include "Common/Data/Format/IniFile.h"
 #include "Common/Data/Format/PNGLoad.h"
 #include "Common/File/DirListing.h"
@@ -59,12 +58,10 @@
 #include "Core/KeyMap.h"
 #include "Core/CwCheat.h"
 #include "Core/FileLoaders/PS1EbootFileLoader.h"
-#include <chrono>
 #include "Core/HLE/sceCtrl.h"
 #include "Core/HLE/sceUtility.h"
 #include "Common/File/VFS/SevenZipFileReader.h"
 #include "Common/File/VFS/VFS.h"
-#include "Core/KeyMapDefaults.h"
 #include "SDL/SDLJoystick.h"
 #include <sys/stat.h>
 #include <unistd.h>
@@ -93,7 +90,6 @@
 #include "Core/Util/RecentFiles.h"
 #include "UI/BackgroundAudio.h"
 #include "UI/CwCheatScreen.h"
-#include "UI/FirmwareScreen.h"
 #include "UI/GameInfoCache.h"
 #if !defined(__SWITCH2__)
 #include "UI/SwitchForwarderInstaller.h"
@@ -105,7 +101,6 @@
 #include "UI/GamePacker.h"
 #include "Core/Util/PSARUnpack.h"
 #include "Core/Util/GameManager.h"
-#include "Common/Net/HTTPClient.h"
 
 namespace SwitchLauncher {
 namespace {
@@ -314,7 +309,7 @@ constexpr SDL_Color SdlColor(uint32_t color) { return {(uint8_t)color, (uint8_t)
 constexpr SDL_Color INK = SdlColor(SwitchUI::INK), SOFT = SdlColor(SwitchUI::SOFT), DISABLED = SdlColor(SwitchUI::DISABLED);
 constexpr SDL_Color ON_INK = SdlColor(SwitchUI::ON_INK), TILE = SdlColor(SwitchUI::TILE), TILE_FOCUSED = SdlColor(SwitchUI::TILE_FOCUSED);
 constexpr SDL_Color TILE_SELECTED = SdlColor(SwitchUI::TILE_SELECTED), POPUP = SdlColor(SwitchUI::POPUP);
-constexpr SDL_Color BLUE = SdlColor(SwitchUI::BLUE), GREEN = SdlColor(SwitchUI::GREEN), ORANGE = SdlColor(SwitchUI::ORANGE);
+constexpr SDL_Color ACCENT = SdlColor(SwitchUI::ACCENT), BLUE = SdlColor(SwitchUI::BLUE), GREEN = SdlColor(SwitchUI::GREEN), ORANGE = SdlColor(SwitchUI::ORANGE);
 constexpr SDL_Color VIOLET = SdlColor(SwitchUI::VIOLET), RED = SdlColor(SwitchUI::RED);
 constexpr SDL_Color TILE_SWITCH = SdlColor(SwitchUI::TILE_SWITCH), ROW_SWITCH = SdlColor(SwitchUI::ROW_SWITCH);
 constexpr SDL_Color SWITCH_OFF = SdlColor(SwitchUI::SWITCH_OFF);
@@ -467,7 +462,6 @@ std::string BindingName(const KeyMap::MultiInputMapping &binding) {
 struct Card {
 	std::string title, subtitle, metadata, description, image;
 	Entry icon;
-	SDL_Color status{};
 	std::function<void()> open;
 };
 
@@ -507,7 +501,6 @@ struct Row {
 	bool enabled = true;
 	std::string description;
 	SDL_Color valueColor{};
-	SDL_Color labelColor{};
 	std::optional<Toggle> toggle;
 	bool stepped = false;
 	// The first of a new group of rows.
@@ -898,9 +891,6 @@ private:
 	std::unordered_map<std::string, float> textWidths_;
 	std::unordered_map<std::string, SDL_Texture *> atlasArt_;
 	float fontScale_ = 1.f;
-	struct Palette {
-		SDL_Color text = INK, accent = SdlColor(SwitchUI::ACCENT);
-	} palette_;
 	bool plReady_ = false;
 	std::unordered_map<std::string, Texture> text_;
 	size_t textBytes_ = 0;
@@ -993,7 +983,6 @@ private:
 	int repeatDirection_ = 0;
 	SDL_Keycode repeatKey_ = 0;
 	float touchX_ = 0;
-	float touchY_ = 0;
 	uint64_t touchAt_ = 0;
 	float touchDelta_ = 0;
 	std::map<SDL_JoystickID, std::array<bool, 2>> libraryTriggers_;
@@ -1210,7 +1199,7 @@ void Launcher::DrawStore() {
 	}
 	if (pages > 1) {
 		const float track = 282, thumb = std::max(24.f, track / pages);
-		Round(WIDTH - MARGIN + 16, 106 + (track - thumb) * page / (pages - 1), 4, thumb, 2, palette_.accent);
+		Round(WIDTH - MARGIN + 16, 106 + (track - thumb) * page / (pages - 1), 4, thumb, 2, ACCENT);
 	}
 
 	const Product &product = products_[storeSelection_];
@@ -1232,7 +1221,7 @@ void Launcher::DrawStore() {
 											  ? g_GameManager.DownloadProgress()
 											  : g_GameManager.GetCurrentInstallProgressPercentage(), 0.f, 1.f);
 		Round(MARGIN + inset, middle - 6, room, 12, 6, SWITCH_OFF);
-		Round(MARGIN + inset, middle - 6, std::max(12.f, room * progress), 12, 6, palette_.accent);
+		Round(MARGIN + inset, middle - 6, std::max(12.f, room * progress), 12, 6, ACCENT);
 		return;
 	}
 	const char *label = product.installed ? "Launch" : "Install";
@@ -1795,7 +1784,7 @@ void Launcher::AchievementBrowser(Entry *entry) {
 					 for (uint32_t b = 0; b < list->num_buckets; ++b) {
 						 for (uint32_t i = 0; i < list->buckets[b].num_leaderboards; ++i) {
 							 const auto *board = list->buckets[b].leaderboards[i];
-							 const std::string title = board->title, detail = board->description;
+							 const std::string title = board->title;
 							 rows.push_back({title, "", [this, title, id = board->id](int) { Leaderboard(id, title); }});
 						 }
 					 }
@@ -1867,9 +1856,6 @@ void Launcher::LaunchFile(const Path &path) {
 		while (Frame() && g_GameManager.GetState() != GameManagerState::IDLE) {
 			SDL_Event event{};
 			while (Poll(&event)) {
-				if (Back(event)) {
-					g_GameManager.CancelDownload();
-				}
 			}
 			const float progress = g_GameManager.GetCurrentInstallProgressPercentage();
 			Status(Tr("Installing content..."), StringFromFormat("%.1f%%", progress * 100.f), progress);
@@ -2630,7 +2616,7 @@ void Launcher::Cards(UiText title, const std::function<std::vector<Card>()> &bui
 			picture(card, {row.x + 14, row.y + 13, 126, 70}, selected ? ON_INK : SOFT);
 			const float x = row.x + 158, width = row.w - 158 - 18;
 			Line({x, row.y + 14, width, 36}, card.title, 23, selected ? ON_INK : INK, -1, selected);
-			Line({x, row.y + 50, width, 30}, card.subtitle, 18, selected ? ON_INK : card.status.a ? card.status : SOFT, -1, selected);
+			Line({x, row.y + 50, width, 30}, card.subtitle, 18, selected ? ON_INK : SOFT, -1, selected);
 		}
 		Card &current = cards[selection];
 		Panel(detailX, TOP, detailWidth, PANEL_HEIGHT);
@@ -2640,7 +2626,7 @@ void Launcher::Cards(UiText title, const std::function<std::vector<Card>()> &bui
 		Wrapped(detailX + 22, TOP + 380, detailWidth - 44, current.description, 19, 5, INK);
 		if ((int)cards.size() > visible) {
 			const float height = visible * rowHeight - 10.f, thumb = std::max(24.f, height * visible / cards.size());
-			Round(MARGIN + listWidth + 10, TOP + (height - thumb) * top / std::max(1, (int)cards.size() - visible), 4, thumb, 2, palette_.accent);
+			Round(MARGIN + listWidth + 10, TOP + (height - thumb) * top / std::max(1, (int)cards.size() - visible), 4, thumb, 2, ACCENT);
 		}
 	}));
 	while (Frame()) {
@@ -2766,7 +2752,7 @@ void Launcher::Message(UiText rawtitle, UiText rawtext) {
 		}
 		if (last) {
 			const float track = visible * lineHeight, thumb = std::max(24.f, track * visible / lines.size());
-			Round(box.x + box.w - 14, box.y + 80 + (track - thumb) * top / last, 4, thumb, 2, palette_.accent);
+			Round(box.x + box.w - 14, box.y + 80 + (track - thumb) * top / last, 4, thumb, 2, ACCENT);
 		}
 		Footer("A / B  Back");
 		Present();
@@ -2805,7 +2791,7 @@ void Launcher::Text(float x, float y, UiText rawvalue, int size, SDL_Color color
 		return;
 	}
 	if (!color.a) {
-		color = palette_.text;
+		color = INK;
 	}
 	const std::string key = StringFromInt(size) + ":" + std::string(value);
 	auto it = text_.find(key);
@@ -2959,7 +2945,7 @@ void Launcher::Footer(UiText rawvalue) {
 		const size_t next = value.find("        ");
 		const auto hint = value.substr(0, next);
 		const size_t split = hint.find("  ");
-		// A hint whose whole text has no translation gets one per word. Single letters are the button itself.
+		// Short keys are the name on the button itself.
 		const auto key = hint.substr(0, split);
 		const auto button = key.size() > 5 ? Tr(key) : key;
 		const auto action = split == std::string_view::npos ? std::string_view{} : Tr(hint.substr(split + 2));
@@ -4139,7 +4125,7 @@ int Launcher::Rows(UiText rawtitle, const std::function<std::vector<Row>()> &bui
 			if (selected) {
 				Round(listX, y, listWidth, rowHeight, 14, INK);
 			}
-			const SDL_Color labelColor = !row.enabled ? DISABLED : row.labelColor.a && !selected ? row.labelColor : selected ? ON_INK : INK;
+			const SDL_Color labelColor = !row.enabled ? DISABLED : selected ? ON_INK : INK;
 			const SDL_Color valueColor = !row.enabled ? DISABLED : selected ? ON_INK : row.valueColor.a ? row.valueColor : SOFT;
 			float left = listX + textInset, right = listX + listWidth - textInset;
 			if (row.icon) {
@@ -4168,7 +4154,7 @@ int Launcher::Rows(UiText rawtitle, const std::function<std::vector<Row>()> &bui
 		}
 		if (contentHeight > panel.h) {
 			const float track = panel.h - 28, thumb = std::max(24.f, track * panel.h / contentHeight);
-			Round(panel.x + panel.w - 9, panel.y + 14 + (track - thumb) * scroll / (contentHeight - panel.h), 4, thumb, 2, palette_.accent);
+			Round(panel.x + panel.w - 9, panel.y + 14 + (track - thumb) * scroll / (contentHeight - panel.h), 4, thumb, 2, ACCENT);
 		}
 	};
 	repeatDirection_ = 0;
@@ -4693,12 +4679,12 @@ int Launcher::Choose(UiText rawtitle, const std::vector<std::string> &choices, i
 			}
 			Line({item.x + textInset, item.y, item.w - textInset * 2 - markSpace, item.h}, choices[i], textSize, selected ? ON_INK : INK, -1, selected);
 			if (i == initial) {
-				Symbol("I_QM_CHECK", item.x + item.w - 26, item.y + item.h / 2, 26, selected ? ON_INK : palette_.accent);
+				Symbol("I_QM_CHECK", item.x + item.w - 26, item.y + item.h / 2, 26, selected ? ON_INK : ACCENT);
 			}
 		}
 		if (count > visible) {
 			const float track = visible * itemHeight, thumb = std::max(24.f, track * visible / count);
-			Round(box.x + box.w - 7, listTop + (track - thumb) * top / (count - visible), 4, thumb, 2, palette_.accent);
+			Round(box.x + box.w - 7, listTop + (track - thumb) * top / (count - visible), 4, thumb, 2, ACCENT);
 		}
 		Footer("A  Select        B  Back");
 		Present();
@@ -4718,7 +4704,7 @@ void Launcher::Status(std::string_view title, std::string_view detail, float pro
 	float bottom = y + 140;
 	if (progress >= 0) {
 		Round(x + inset, bottom, width - inset * 2, 12, 6, SWITCH_OFF);
-		Round(x + inset, bottom, std::max(12.f, (width - inset * 2) * std::min(progress, 1.f)), 12, 6, palette_.accent);
+		Round(x + inset, bottom, std::max(12.f, (width - inset * 2) * std::min(progress, 1.f)), 12, 6, ACCENT);
 		bottom += 30;
 	}
 	Line({x + inset, bottom - 4, width - inset * 2, 28}, extra, 18, SOFT, 0);
@@ -4809,7 +4795,7 @@ bool Launcher::Number(UiText rawtitle, float *value, float minimum, float maximu
 				std::string input = StringFromFormat("%.2f", current);
 				float parsed;
 				if (Prompt(title, &input) && TryParse(input, &parsed) && std::isfinite(parsed)) {
-					// Typed values may use finer increments than the slider (for example a network port).
+					// Finer steps than the slider has
 					current = std::clamp(parsed, minimum, maximum);
 				}
 			}
@@ -4841,12 +4827,12 @@ bool Launcher::Number(UiText rawtitle, float *value, float minimum, float maximu
 		const std::string shown = text(current);
 		const float shownWidth = std::min(TextWidth(shown, 30) + 2, trackWidth / 2);
 		Line({trackX, box.y + 26, trackWidth - shownWidth - 20, 44}, title, 25, INK, -1, true, true);
-		Line({trackX + trackWidth - shownWidth, box.y + 26, shownWidth, 44}, shown, 30, palette_.accent, 1);
+		Line({trackX + trackWidth - shownWidth, box.y + 26, shownWidth, 44}, shown, 30, ACCENT, 1);
 		const float position = (current - minimum) / (maximum - minimum) * trackWidth;
 		Line({trackX, trackY - 56, trackWidth, 28}, text(minimum), 17, SOFT);
 		Line({trackX, trackY - 56, trackWidth, 28}, text(maximum), 17, SOFT, 1);
 		Round(trackX, trackY - 5, trackWidth, 10, 5, SWITCH_OFF);
-		Round(trackX, trackY - 5, std::max(10.f, position), 10, 5, palette_.accent);
+		Round(trackX, trackY - 5, std::max(10.f, position), 10, 5, ACCENT);
 		Round(trackX + position - 15, trackY - 15, 30, 30, 15, INK);
 		Round(cancel.x, cancel.y, cancel.w, cancel.h, 14, {255, 255, 255, 16});
 		Line(cancel, "Cancel", 20, INK, 0);
@@ -5555,15 +5541,7 @@ void Launcher::DisplayLayoutSettings() {
 }
 
 void Launcher::FrameGeneration(Entry *entry) {
-	const bool owns = entry && EnsureGameInfo(*entry) && !entry->id.empty() && !g_Config.IsGameSpecific();
-	if (entry && !owns && !g_Config.IsGameSpecific()) {
-		return;
-	}
-	if (owns && !BeginGameConfig(*entry)) {
-		return;
-	}
 	Rows("Frame Generation", [&] {
-		// LSFG's optical-flow resolutions, scheduler mode, multiplier, and adaptive targets.
 		static const char *const flowNames[] = {"Quarter resolution", "Half resolution", "Full resolution"};
 		static constexpr float flowScales[] = {0.25f, 0.5f, 1.0f};
 		static constexpr auto FlowIndex = [] {
@@ -5707,9 +5685,6 @@ void Launcher::FrameGeneration(Entry *entry) {
 		// The graphics backend is global even when LSFG quality is per-game.
 		g_Config.iGPUBackend = (int)GPUBackend::VULKAN;
 	}
-	if (owns) {
-		EndGameConfig(*entry);
-	}
 }
 
 void Launcher::Appearance() {
@@ -5808,13 +5783,6 @@ void Launcher::LibrarySettings() {
 }
 
 void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
-	if (entry && !EnsureGameInfo(*entry)) {
-		return;
-	}
-	const bool ownsGameConfig = entry && !entry->id.empty() && !g_Config.IsGameSpecific();
-	if (ownsGameConfig && !BeginGameConfig(*entry)) {
-		return;
-	}
 	// Pages other than the first of a category are named after it.
 	std::string_view configSection = section;
 	for (const std::string_view category : {"CPU", "Graphics", "Sound", "SystemParam", "Network"}) {
@@ -5983,7 +5951,7 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 					return StringFromInt(value) + (info.units ? " " + std::string(g_i18nrepo.T(info.cat, info.units)) : "");
 				};
 				row.value = format(value);
-				// These two ask something or restart after each change.
+				// These two save or ask after each change.
 				row.stepped = ptr != &g_Config.iGPUBackend && ptr != &g_Config.iPSPModel;
 				setDefault(format(setting->GetDefaultInt()), value == setting->GetDefaultInt());
 				row.change = [this, ptr, info, setting, format, confirmPSPModel, label = row.label](int d) {
@@ -6141,18 +6109,9 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 		}
 		return rows;
 	});
-	if (ownsGameConfig) {
-		EndGameConfig(*entry);
-	}
 }
 
 void Launcher::AchievementSettings(Entry *entry) {
-	if (entry && !EnsureGameInfo(*entry)) {
-		return;
-	}
-	if (entry && !BeginGameConfig(*entry)) {
-		return;
-	}
 	Achievements::UpdateSettings();
 	Rows("RetroAchievements", [&] {
 		std::vector<Row> rows;
@@ -6282,12 +6241,7 @@ void Launcher::AchievementSettings(Entry *entry) {
 		return rows;
 	});
 	if (entry) {
-		EndGameConfig(*entry);
-		if (g_Config.IsGameSpecific()) {
-			rail_->updateAchievements = true;
-		} else {
-			Achievements::UpdateSettings();
-		}
+		rail_->updateAchievements = true;
 	}
 }
 
@@ -7625,7 +7579,7 @@ void Launcher::CaptureBinding(int key, bool replace, int index) {
 		};
 		line(26, GetI18NCategory(I18NCat::MAPPABLECONTROLS)->T(KeyMap::GetPspButtonName(key)), 28, INK, true);
 		line(84, key == VIRTKEY_SPEED_ANALOG ? "Move a stick / trigger" : "Press a button or move a stick / trigger", 21, SOFT);
-		line(126, BindingName(captured), 24, palette_.accent);
+		line(126, BindingName(captured), 24, ACCENT);
 		line(172, "Hold controls together, then release to save", 18, SOFT);
 		if (comboDisabled) {
 			line(208, "Combo mappings are not enabled", 18, ORANGE);
@@ -7844,13 +7798,6 @@ void Launcher::TiltSettings() {
 }
 
 void Launcher::Controls(Entry *entry) {
-	if (entry && !EnsureGameInfo(*entry)) {
-		return;
-	}
-	const bool game = entry && !entry->id.empty();
-	if (game && !BeginGameConfig(*entry)) {
-		return;
-	}
 	auto bindings = [&](int key) {
 		Rows(KeyMap::GetPspButtonName(key), [&] {
 			std::vector<Row> rows{{"Replace binding", ">", [&](int) { CaptureBinding(key, true); }},
@@ -7992,15 +7939,6 @@ void Launcher::Controls(Entry *entry) {
 			return rows;
 		},
 		-1, page);
-	const bool allowCombos = g_Config.bAllowMappingCombos, strictOrder = g_Config.bStrictComboOrder;
-	if (game) {
-		EndGameConfig(*entry);
-		// Mapping preferences are global; the bindings can be per-game.
-		if (allowCombos != g_Config.bAllowMappingCombos || strictOrder != g_Config.bStrictComboOrder) {
-			g_Config.bAllowMappingCombos = allowCombos;
-			g_Config.bStrictComboOrder = strictOrder;
-		}
-	}
 }
 
 void Launcher::PerGameSettings(Entry &entry) {
@@ -8571,9 +8509,9 @@ Result Launcher::Run() {
 			const bool store = view_ == VIEW_STORE;
 			auto pageLibrary = [&](int direction) {
 				if (store) {
-					storeSelection_ = LibraryPage(storeSelection_, direction, STORE_COLUMNS, STORE_ROWS, (int)products_.size(), false);
+					storeSelection_ = LibraryPage(storeSelection_, direction, STORE_COLUMNS, STORE_ROWS, (int)products_.size());
 				} else {
-					selection_ = view_ == VIEW_RECENT ? LibraryPage(selection_, direction, RECENT_PAGE, 1, (int)visible_.size(), false)
+					selection_ = view_ == VIEW_RECENT ? LibraryPage(selection_, direction, RECENT_PAGE, 1, (int)visible_.size())
 													  : GridPage(selection_, direction);
 				}
 				settingsFocus_ = false;
@@ -8658,7 +8596,6 @@ Result Launcher::Run() {
 			}
 			if (event.type == SDL_EVENT_FINGER_DOWN) {
 				touchX_ = event.tfinger.x;
-				touchY_ = event.tfinger.y;
 				touchAt_ = SDL_GetTicks();
 				touchDelta_ = 0;
 			}

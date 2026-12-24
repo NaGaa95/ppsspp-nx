@@ -71,31 +71,14 @@ inline std::string NormalizeLibraryPath(std::string path) {
 	return path;
 }
 
-inline int LibraryPage(int selection, int direction, int columns, int rows, int count, bool recent) {
+inline int LibraryPage(int selection, int direction, int columns, int rows, int count) {
 	if (count <= 0) {
 		return 0;
 	}
 	selection = std::clamp(selection, 0, count - 1);
-	if (recent) {
-		return std::clamp(selection + direction * columns, 0, count - 1);
-	}
 	const int perPage = columns * rows;
 	const int page = std::clamp(selection / perPage + direction, 0, (count - 1) / perPage);
 	return std::min(page * perPage + selection % perPage, count - 1);
-}
-
-inline int LibraryMove(int selection, int direction, int columns, int rows, int count) {
-	if (count <= 0 || columns <= 0 || rows <= 0) {
-		return 0;
-	}
-	selection = std::clamp(selection, 0, count - 1);
-	if (std::abs(direction) == 1) {
-		return std::clamp(selection + direction, 0, count - 1);
-	}
-	const int pageStart = selection / (columns * rows) * columns * rows;
-	const int pageEnd = std::min(pageStart + columns * rows, count);
-	const int next = selection + (direction > 0 ? columns : -columns);
-	return !direction || next < pageStart || next >= pageEnd ? selection : next;
 }
 
 // The PSP's ICON0.PNG is 144x80.
