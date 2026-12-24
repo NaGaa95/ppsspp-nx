@@ -48,14 +48,6 @@ void Deko3DCountDistances(const char *source, uint32_t *clipDistances, uint32_t 
 	*cullDistances = count("gl_CullDistance");
 }
 
-uint32_t Deko3DClipDistanceMode(uint32_t clipDistances, uint32_t cullDistances) {
-	uint32_t mode = 0;
-	for (uint32_t i = 0; i < cullDistances && clipDistances + i < 8; ++i) {
-		mode |= 1u << ((clipDistances + i) * 4);
-	}
-	return mode;
-}
-
 bool CompileDeko3DShader(ShaderStage stage, const char *source, std::string *binary, uint32_t *arrayTextures, uint32_t *textures,
 						 std::string *error, uint32_t textureBindingBase, uint32_t *clipDistances, uint32_t *cullDistances) {
 	// glslang and UAM share process-wide compiler state.

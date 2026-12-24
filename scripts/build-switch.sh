@@ -51,6 +51,14 @@ export LC_ALL=C
 export TZ=UTC
 export ZERO_AR_DATE=1
 
+# mesa-nx's newest deko3d goes over devkitPro's
+DEKO3D_SDK_ZIP="$(printf '%s\n' "$ROOT_DIR"/../mesa-nx/dist/deko3d-*-switch-horizon-sdk.zip | sort -V | tail -n 1)"
+if [[ -f "$DEKO3D_SDK_ZIP" ]] &&
+	! bsdtar -xOf "$DEKO3D_SDK_ZIP" opt/devkitpro/libnx/deko3d.sha256 | (cd "$DEVKITPRO" && sha256sum --check --status 2>/dev/null); then
+	echo "Installing ${DEKO3D_SDK_ZIP##*/}"
+	bsdtar -xmf "$DEKO3D_SDK_ZIP" -C "$DEVKITPRO" --strip-components 2
+fi
+
 # mesa-nx's newest SDK, unless SWITCH_MESA_PREFIX names an extracted one
 MESA_PREFIX="${SWITCH_MESA_PREFIX:-}"
 MESA_SDK_SHA256=""

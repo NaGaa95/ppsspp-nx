@@ -60,6 +60,13 @@ export ZERO_AR_DATE=1
 
 TOOLCHAIN="$DEVKITPRO/libounce/cmake/Switch2.cmake"
 [[ -f "$TOOLCHAIN" ]] || { echo "No Switch 2 devkit in $DEVKITPRO: install https://github.com/ouncebrew/ounce-devkit" >&2; exit 1; }
+# mesa-nx's newest drako3d goes over devkitPro's
+DRAKO3D_SDK_ZIP="$(printf '%s\n' "$ROOT_DIR"/../mesa-nx/dist/drako3d-*-switch2-horizon-sdk.zip | sort -V | tail -n 1)"
+if [[ -f "$DRAKO3D_SDK_ZIP" ]] &&
+	! bsdtar -xOf "$DRAKO3D_SDK_ZIP" opt/devkitpro/libounce/drako3d.sha256 | (cd "$DEVKITPRO" && sha256sum --check --status 2>/dev/null); then
+	echo "Installing ${DRAKO3D_SDK_ZIP##*/}"
+	bsdtar -xmf "$DRAKO3D_SDK_ZIP" -C "$DEVKITPRO" --strip-components 2
+fi
 [[ -f "$DEVKITPRO/libounce/lib/libdrako3d.a" ]] || { echo "drako3d is not installed in $DEVKITPRO/libounce" >&2; exit 1; }
 [[ -f "$DEVKITPRO/portlibs/switch2/lib/libkaihen.a" ]] || { echo "libkaihen (kaiHEN's JIT provider) is not installed in portlibs/switch2" >&2; exit 1; }
 SWITCH2_CPU="$(sed -n 's/^SWITCH2_CPU[[:space:]]*:=[[:space:]]*//p' "$DEVKITPRO/libounce/switch2_cpu.mk")"

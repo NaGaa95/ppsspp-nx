@@ -182,8 +182,8 @@ struct Shader : ShaderModule {
 	ShaderStage stage;
 	uint32_t arrays = 0;
 	uint32_t textures = 0;
-	uint32_t clipDistanceMode = 0;  // Deko3DClipDistanceMode() of a vertex shader.
-	uint32_t clipDistanceEnable = 0;  // The clip and cull distances a vertex shader writes, one bit each.
+	// The distances a vertex shader writes, one bit each. The compiler puts the cull distances after the clip distances.
+	uint32_t clipMask = 0, cullMask = 0;
 	~Shader() override { owner->Retire(std::move(code)); }
 	ShaderStage GetStage() const override { return stage; }
 };
@@ -586,7 +586,7 @@ bool Context::Init(void *window, std::string *error) {
 	caps_.deviceName = "Nintendo Switch Tegra X1 (deko3d)";
 #endif
 	caps_.maxTextureSize = 16384;
-	// Clip and cull distances share eight slots. Apply() sets the hardware's cull mode, which deko3d doesn't.
+	// Clip and cull distances share eight slots.
 	caps_.maxClipDistances = 8;
 	caps_.maxCullDistances = 8;
 	caps_.coordConvention = CoordConvention::Vulkan;
@@ -1437,8 +1437,7 @@ Texture *Context::CreateImage(const TextureDesc &desc, bool render, bool zeroFil
 	texture->identity = device_->nextImage++;
 	dk::ImageLayout layout;
 	uint32_t flags = 0;
-	const bool compressed = DataFormatIsBlockCompressed(desc.format, nullptr);
-	if (!compressed) {
+	if (!DataFormatIsBlockCompressed(desc.format, nullptr)) {
 		flags |= DkImageFlags_Usage2DEngine;
 	}
 	if (desc.format == DataFormat::R8G8B8A8_UNORM || desc.format == DataFormat::R16G16B16A16_FLOAT) {
@@ -1447,16 +1446,10 @@ Texture *Context::CreateImage(const TextureDesc &desc, bool render, bool zeroFil
 	if (render) {
 		flags |= DkImageFlags_UsageRender | DkImageFlags_HwCompression;
 	}
-	// deko3d lays out 6..8 rows (of blocks) with one-gob tiles but describes the first level with two,
-	// so its descriptor and uploads reach into the next pooled texture. Ask for the tile of the layout.
-	if (desc.depth == 1 && (compressed ? (desc.height + 3) / 4 : desc.height) <= 8) {
-		flags |= DkImageFlags_CustomTileSize;
-	}
 	dk::ImageLayoutMaker{device_->device}
 		.setType(desc.depth > 1 ? DkImageType_3D : DkImageType_2D)
 		.setFlags(flags)
 		.setFormat(Format(desc.format))
-		.setTileSize(DkTileSize_OneGob)
 		.setDimensions(desc.width, desc.height, desc.depth)
 		.setMipLevels(desc.mipLevels)
 		.initialize(layout);
@@ -1717,8 +1710,8 @@ ShaderModule *Context::CreateNativeShader(ShaderStage stage, ShaderLanguage lang
 	shader->arrays = arrays;
 	shader->textures = textures;
 	if (stage == ShaderStage::Vertex) {
-		shader->clipDistanceMode = Deko3DClipDistanceMode(clipDistances, cullDistances);
-		shader->clipDistanceEnable = (1u << std::min(clipDistances + cullDistances, 8u)) - 1;
+		shader->clipMask = (1u << std::min(clipDistances, 8u)) - 1;
+		shader->cullMask = ((1u << std::min(clipDistances + cullDistances, 8u)) - 1) & ~shader->clipMask;
 	}
 	const uint32_t bytes = header.codeSize + DK_SHADER_CODE_UNUSABLE_SIZE;
 	const uint32_t slabSize = std::max(SHADER_SLAB_SIZE, Align(bytes, DK_MEMBLOCK_ALIGNMENT));
@@ -1813,25 +1806,16 @@ bool Context::Apply() {
 			cmd.barrier(DkBarrier_None, DkInvalidateFlags_Shader);
 		}
 		DkShader const *shaders[2]{};
-		uint32_t clipDistanceMode = 0, clipDistanceEnable = 0;
+		uint32_t clipMask = 0, cullMask = 0;
 		for (auto &shader : pipeline_->shaders) {
 			shaders[shader->stage == ShaderStage::Vertex ? 0 : 1] = &shader->shader;
 			if (shader->stage == ShaderStage::Vertex) {
-				clipDistanceMode = shader->clipDistanceMode;
-				clipDistanceEnable = shader->clipDistanceEnable;
+				clipMask = shader->clipMask;
+				cullMask = shader->cullMask;
 			}
 		}
 		cmd.bindShaders(DkStageFlag_GraphicsMask, {shaders[0], shaders[1]});
-		// CLIP_DISTANCE_MODE (3D method 0x650, nouveau's NVC0_3D_CLIP_DISTANCE_MODE), which deko3d has no state for:
-		// an increasing-method header with one data word, on the 3D subchannel (0).
-		const uint32_t clipMode[2] = {(1u << 29) | (1u << 16) | 0x650, clipDistanceMode};
-		dkCmdBufReplayCmds(cmd, clipMode, 2);
-#if defined(__SWITCH2__)
-		// SET_USER_CLIP_ENABLE (3D method 0x544): only the distances the shader writes, as NVK does. drako3d enables all
-		// eight, and uam2rt's shaders export whole vec4s of distances, so the unwritten ones clipped with undefined values.
-		const uint32_t clipEnable[2] = {(1u << 29) | (1u << 16) | 0x544, clipDistanceEnable};
-		dkCmdBufReplayCmds(cmd, clipEnable, 2);
-#endif
+		cmd.setClipDistances(clipMask, cullMask);
 		// All native framebuffers are single-sample. Bind the full draw state,
 		// including stages and sample settings unused by PPSSPP.
 		cmd.bindMultisampleState(dk::MultisampleState{});

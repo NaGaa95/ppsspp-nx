@@ -577,8 +577,8 @@ static bool TestDeko3DClipDistanceHeaders() {
 	return true;
 }
 
-// The Deko3D backend counts a cached vertex shader's clip and cull distances from its source, and sets the
-// hardware's cull mode for the slots after the clip distances. The counts have to match UAM's.
+// The Deko3D backend counts a cached vertex shader's clip and cull distances from its source. The counts have to
+// match UAM's.
 static bool TestDeko3DCullDistances() {
 	uint32_t clip = 0, cull = 0;
 	Deko3DCountDistances("out gl_PerVertex { vec4 gl_Position; float gl_ClipDistance[3]; };\ngl_ClipDistance[1] = 1.0;", &clip, &cull);
@@ -587,10 +587,6 @@ static bool TestDeko3DCullDistances() {
 	Deko3DCountDistances("gl_ClipDistance[0] = a;\ngl_ClipDistance[1] = b;\ngl_CullDistance[1] = c;\n", &clip, &cull);
 	EXPECT_EQ_INT(clip, 2);
 	EXPECT_EQ_INT(cull, 2);
-	EXPECT_EQ_INT(Deko3DClipDistanceMode(0, 0), 0);
-	EXPECT_EQ_INT(Deko3DClipDistanceMode(2, 2), 0x1100);
-	EXPECT_EQ_INT(Deko3DClipDistanceMode(3, 2), 0x11000);
-	EXPECT_EQ_INT(Deko3DClipDistanceMode(7, 2), 0x10000000);
 
 	const u32 oldFlags = gstate_c.UseFlags();
 	gstate_c.SetUseFlags(oldFlags | GPU_USE_CLIP_DISTANCE | GPU_USE_CULL_DISTANCE);
