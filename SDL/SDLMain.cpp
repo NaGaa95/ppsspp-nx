@@ -491,7 +491,6 @@ std::vector<std::string> __v4l_getDeviceList();
 int __v4l_startCapture(int width, int height);
 int __v4l_stopCapture();
 
-
 #ifdef USE_FFMPEG
 void convert_frame(int inw, int inh, unsigned char *inData, AVPixelFormat inFormat,
 					int outw, int outh, unsigned char **outData, int *outLen) {
@@ -530,8 +529,6 @@ void convert_frame(int inw, int inh, unsigned char *inData, AVPixelFormat inForm
 	free(rgbData);
 }
 #endif //USE_FFMPEG
-
-
 
 #endif
 
@@ -2767,9 +2764,16 @@ int main(int argc, char *argv[]) {
 		SwitchLSFG_DllInstalled() && SwitchBootGameFrameGeneration(&bootFp16);
 	SwitchLSFG_Configure(deko3d || vulkanFrameGeneration, g_Config.fSwitchFrameGenerationFlowScale,
 						 g_Config.bSwitchFrameGenerationPerformance, deko3d, bootFp16);
-	SwitchLibrary::Initialize();
-	if (!forwarderLaunchError.empty())
-		g_OSD.Show(OSDType::MESSAGE_ERROR, "Could not launch game", forwarderLaunchError, 8.0f);
+	if (appletGetOperationMode() != g_switchOperationMode) {
+		// Docked or undocked in the launcher: SDL reads the size of the screen when its video starts.
+		g_switchOperationMode = appletGetOperationMode();
+		SDL_QuitSubSystem(SDL_INIT_VIDEO);
+		SDL_InitSubSystem(SDL_INIT_VIDEO);
+		if (const SDL_DisplayMode *screen = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay())) {
+			g_DesktopWidth = screen->w;
+			g_DesktopHeight = screen->h;
+		}
+	}
 #if defined(__SWITCH2__)
 	// (Ampere code, apart from the Switch's)
 	File::CreateFullPath(Path("/switch/ppsspp-nx/cache/mesa-nx2"));
@@ -3303,7 +3307,6 @@ int main(int argc, char *argv[]) {
 	SwitchLibrary::Shutdown();
 	SwitchThreads_JoinDetached();
 #endif
-
 
 	for (int i = 0; i < SDL_SYSTEM_CURSOR_COUNT; ++i) {
 		if (g_builtinCursors[i]) {

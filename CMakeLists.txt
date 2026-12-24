@@ -1212,6 +1212,8 @@ else()
 			Common/GPU/Vulkan/SwitchLSFG.cpp
 			UI/SwitchLibrary.h
 			UI/SwitchLibrary.cpp
+			UI/SwitchPicture.h
+			UI/SwitchPicture.cpp
 			UI/SwitchForwarderInstaller.h
 			UI/SwitchForwarderInstaller.cpp
 			UI/SwitchForwarderStructs.h

@@ -97,6 +97,7 @@
 #include "UI/GameInfoCache.h"
 #include "UI/SwitchForwarderInstaller.h"
 #include "UI/SwitchLibrary.h"
+#include "UI/SwitchPicture.h"
 #include "UI/SwitchSteamGridDB.h"
 #include "UI/SwitchUpdate.h"
 #include "UI/GamePacker.h"
@@ -111,7 +112,8 @@ constexpr const char *CONFIG_PATH = "/switch/ppsspp-nx/launcher.ini";
 constexpr const char *ART_DIRECTORY = "/switch/ppsspp-nx/covers";
 constexpr int WIDTH = 1280;
 constexpr int HEIGHT = 720;
-constexpr size_t MAX_ARTWORK = 64;
+constexpr size_t MAX_ARTWORK = 160;
+constexpr size_t MAX_ARTWORK_BYTES = 64 * 1024 * 1024;
 constexpr size_t MAX_DECODED = 4;
 constexpr size_t ARTWORK_UPLOAD_BYTES = 512 * 1024;
 constexpr size_t MAX_TEXT_BYTES = 12 * 1024 * 1024;  // for text up to 1080p: see TextBudget
@@ -400,6 +402,8 @@ struct Decode {
 	Path path;
 	Path gamePath;
 	std::shared_ptr<GameInfo> info;
+	// The largest it is shown in
+	int width = 480, height = 720;
 };
 
 struct Pixels {
@@ -409,6 +413,18 @@ struct Pixels {
 	int height = 0;
 	std::vector<uint8_t> data;
 };
+
+// Handheld, or of the TV
+SDL_Point ScreenSize() {
+#if defined(__SWITCH2__)
+	nx2DisplayUpdate();
+	u32 width = 0, height = 0;
+	nx2DisplaySize(&width, &height);
+	return {(int)width, (int)height};
+#else
+	return appletGetOperationMode() == AppletOperationMode_Handheld ? SDL_Point{1280, 720} : SDL_Point{1920, 1080};
+#endif
+}
 
 // What launcher.ini remembers of a game, for the time until its file is read again.
 std::string KnownGame(const Entry &game) {
@@ -716,6 +732,7 @@ private:
 	void UpdateDefaults();
 	bool LoadFonts();
 	bool Frame();
+	void FollowScreen();
 	void Background(uint8_t dim);
 	void Waves();
 	void Present(const Path &previewGame = {});
@@ -773,11 +790,12 @@ private:
 	int GridNearestInRow(int selection, int row) const;
 	int GridMove(int selection, int direction) const;
 	int GridPage(int selection, int direction) const;
-	void Cover(Entry &entry, SDL_FRect rect, bool selected, bool wide = false);
-	SDL_Texture *Artwork(Entry &entry, const char *kind = ".cover");
+	void Cover(Entry &entry, SDL_FRect rect, bool selected, const char *kind);
+	SDL_Texture *Artwork(Entry &entry, const char *kind = ".large");
 	void DecodeWorker();
 	void PumpArtwork();
 	void QueueArtwork(Entry &entry, const char *kind);
+	void DropArtwork(const std::string &key);
 	void InvalidateArtwork(Entry &entry);
 	void RetryArtwork();
 	bool Poll(SDL_Event *event, bool horizontalStick = false);
@@ -884,6 +902,9 @@ private:
 	std::unordered_map<std::string, Texture> text_;
 	size_t textBytes_ = 0;
 	std::unordered_map<std::string, Texture> artwork_;
+	size_t artworkBytes_ = 0;
+	// Of the grid, in pixels of the screen
+	SDL_Point coverSize_{480, 720};
 	std::set<std::string> pendingArt_;
 	std::unordered_map<std::string, uint64_t> artRevisions_;
 	std::deque<Decode> decodeQueue_;
@@ -922,7 +943,7 @@ private:
 	// The buttons on the last card drawn.
 	SDL_FRect launchRect_{}, menuRect_{};
 	Path xmbPath_;
-	AppletOperationMode operationMode_ = AppletOperationMode_Handheld;
+	SDL_Point screen_{};
 	Theme theme_ = Theme::WAVES;
 	bool animations_ = true;
 #if defined(__SWITCH2__)
@@ -976,7 +997,7 @@ private:
 	int tapSelection_ = -1;
 	uint64_t tapAt_ = 0;
 	bool presentFailureLogged_ = false;
-	uint64_t startedAt_ = 0;
+	uint64_t startedAt_ = 0, inputAt_ = 0;
 	Result result_;
 #if defined(__SWITCH2__)
 	// Minus on the game: it starts with a GameShare session
@@ -1978,7 +1999,7 @@ Launcher::~Launcher() {
 }
 
 bool Launcher::Init() {
-	operationMode_ = appletGetOperationMode();
+	screen_ = ScreenSize();
 	File::CreateFullPath(Path(ART_DIRECTORY));
 	LoadLauncherConfig(ini_);
 	appearance_ = ini_.GetOrCreateSection("Launcher");
@@ -2985,7 +3006,25 @@ void Launcher::Present(const Path &previewGame) {
 	SDL_GetWindowSizeInPixels(window_, &width, &height);
 	saltynx_set_resolution(width, height);
 	saltynx_frame(2);
-	SDL_Delay(1);
+	// Every second frame is enough while only the background moves.
+	if (SDL_GetTicks() - inputAt_ > 1500 && pendingArt_.empty()) {
+		SDL_WaitEventTimeout(nullptr, 18);
+	} else {
+		SDL_Delay(1);
+	}
+}
+
+// Docked or undocked. SDL keeps the size that the screen had at its start: another one is a display mode.
+void Launcher::FollowScreen() {
+	const SDL_DisplayID display = SDL_GetDisplayForWindow(window_);
+	const SDL_DisplayMode *desktop = SDL_GetDesktopDisplayMode(display);
+	SDL_DisplayMode mode{};
+	const bool initial = desktop && desktop->w == screen_.x && desktop->h == screen_.y;
+	if (initial || SDL_GetClosestFullscreenDisplayMode(display, screen_.x, screen_.y, 0, false, &mode)) {
+		SDL_SetWindowFullscreenMode(window_, initial ? nullptr : &mode);
+	}
+	SDL_SetRenderLogicalPresentation(renderer_, WIDTH, HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+	LoadFonts();
 }
 
 bool Launcher::Frame() {
@@ -3002,11 +3041,10 @@ bool Launcher::Frame() {
 		SwitchLibrary::RequestScan();
 	}
 	running_ = running_ && appletMainLoop();
-	if (appletGetOperationMode() != operationMode_) {
-		operationMode_ = appletGetOperationMode();
-		SDL_SetWindowFullscreen(window_, true);
-		SDL_SetRenderLogicalPresentation(renderer_, WIDTH, HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
-		LoadFonts();
+	const SDL_Point screen = ScreenSize();
+	if (screen.x != screen_.x || screen.y != screen_.y) {
+		screen_ = screen;
+		FollowScreen();
 	}
 	PumpArtwork();
 	if (SDL_GetTicks() >= metadataAt_) {
@@ -3256,6 +3294,18 @@ void Launcher::LayoutLibrary() {
 		wideCards_[i] = view_ == VIEW_RECENT || !(entry.vsh ? i + 1 < visible_.size() && isCover(visible_[i + 1]) : entry.coverArt);
 	}
 	grid_ = LayoutLibraryGrid(wideCards_, columns_, rows_, titles_ ? 28.f : 0.f);
+	const auto cover = std::find(wideCards_.begin(), wideCards_.end(), false);
+	if (cover == wideCards_.end()) {
+		return;
+	}
+	const LibraryCell &cell = grid_.cells[cover - wideCards_.begin()];
+	const SDL_Point size{(int)std::ceil(cell.width * fontScale_), (int)std::ceil(cell.height * fontScale_)};
+	if (size.x != coverSize_.x || size.y != coverSize_.y) {
+		coverSize_ = size;
+		for (const Entry &game : games_) {
+			DropArtwork(game.key + ".cover");
+		}
+	}
 }
 
 // The recent games are shown by five: one large, and four beside it.
@@ -3371,8 +3421,15 @@ void Launcher::QueueArtwork(Entry &entry, const char *kind) {
 	Decode request;
 	request.key = key;
 	request.revision = artRevisions_[key];
-	if (std::string_view(kind) != ".icon") {
+	if (std::string_view(kind) == ".background") {
 		request.path = Path(std::string(ART_DIRECTORY) + "/" + key + ".png");
+		request.width = 1280;
+	} else if (std::string_view(kind) != ".icon") {
+		request.path = Path(std::string(ART_DIRECTORY) + "/" + entry.key + ".cover.png");
+		if (std::string_view(kind) == ".cover") {
+			request.width = coverSize_.x;
+			request.height = coverSize_.y;
+		}
 	}
 	request.gamePath = entry.path.empty() && entry.info ? entry.info->GetFilePath() : entry.path;
 	std::unique_lock<std::mutex> guard(decodeMutex_, std::try_to_lock);
@@ -3431,16 +3488,13 @@ void Launcher::DecodeWorker() {
 		pixels.key = request.key;
 		pixels.revision = request.revision;
 		uint8_t *decoded = DecodeArtwork(request.data, &pixels.width, &pixels.height);
-		if (decoded && pixels.width > 0 && pixels.height > 0 && pixels.width <= 4096 && pixels.height <= 4096) {
-			// Bound uploads and residency independently from the downloaded image size.
-			const float maxWidth = pixels.key.find(".background") != std::string::npos ? 1280.f : 480.f;
-			const float scale = std::min(1.f, std::min(maxWidth / pixels.width, 720.f / pixels.height));
-			const int w = std::max(1, (int)(pixels.width * scale)), h = std::max(1, (int)(pixels.height * scale));
-			pixels.data.resize((size_t)w * h * 4);
-			for (int y = 0; y < h; ++y) {
-				for (int x = 0; x < w; ++x) {
-					memcpy(&pixels.data[(y * w + x) * 4], decoded + ((y * pixels.height / h) * pixels.width + x * pixels.width / w) * 4, 4);
-				}
+		if (decoded) {
+			const float scale = std::min({1.f, (float)request.width / pixels.width, (float)request.height / pixels.height});
+			const int w = std::max(1, (int)std::round(pixels.width * scale)), h = std::max(1, (int)std::round(pixels.height * scale));
+			if (scale < 1) {
+				pixels.data = SwitchPicture::Shrink(decoded, pixels.width, pixels.height, w, h);
+			} else {
+				pixels.data.assign(decoded, decoded + (size_t)w * h * 4);
 			}
 			pixels.width = w;
 			pixels.height = h;
@@ -3554,13 +3608,16 @@ void Launcher::PumpArtwork() {
 		}
 	}
 	pendingArt_.erase(uploading_.key);
-	artwork_[uploading_.key] = {uploadTexture_, ++use_};
+	const size_t bytes = uploadTexture_ ? (size_t)uploading_.width * uploading_.height * 4 : 0;
+	artwork_[uploading_.key] = {uploadTexture_, ++use_, bytes};
+	artworkBytes_ += bytes;
 	uploadTexture_ = nullptr;
 	uploading_ = {};
 	uploadRow_ = 0;
-	while (artwork_.size() > MAX_ARTWORK) {
+	while (artwork_.size() > MAX_ARTWORK || artworkBytes_ > MAX_ARTWORK_BYTES) {
 		auto victim =
 			std::min_element(artwork_.begin(), artwork_.end(), [](const auto &a, const auto &b) { return a.second.use < b.second.use; });
+		artworkBytes_ -= victim->second.bytes;
 		SDL_DestroyTexture(victim->second.texture);
 		artwork_.erase(victim);
 	}
@@ -3573,6 +3630,17 @@ void Launcher::RetryArtwork() {
 	}
 }
 
+void Launcher::DropArtwork(const std::string &key) {
+	++artRevisions_[key];
+	pendingArt_.erase(key);
+	const auto it = artwork_.find(key);
+	if (it != artwork_.end()) {
+		artworkBytes_ -= it->second.bytes;
+		SDL_DestroyTexture(it->second.texture);
+		artwork_.erase(it);
+	}
+}
+
 void Launcher::InvalidateArtwork(Entry &entry) {
 	entry.coverArt = File::Exists(Path(std::string(ART_DIRECTORY) + "/" + entry.key + ".cover.png"));
 	for (Entry &game : games_) {
@@ -3580,24 +3648,18 @@ void Launcher::InvalidateArtwork(Entry &entry) {
 			game.coverArt = entry.coverArt;
 		}
 	}
-	for (const char *suffix : {".cover", ".icon", ".background"}) {
-		++artRevisions_[entry.key + suffix];
-		pendingArt_.erase(entry.key + suffix);
-		auto it = artwork_.find(entry.key + suffix);
-		if (it != artwork_.end()) {
-			SDL_DestroyTexture(it->second.texture);
-			artwork_.erase(it);
-		}
+	for (const char *suffix : {".cover", ".large", ".icon", ".background"}) {
+		DropArtwork(entry.key + suffix);
 	}
 }
 
-void Launcher::Cover(Entry &entry, SDL_FRect rect, bool selected, bool wide) {
+void Launcher::Cover(Entry &entry, SDL_FRect rect, bool selected, const char *kind) {
 	const float radius = 16;
 	if (selected) {
 		Ring(rect, radius);
 	}
 	Round(rect.x, rect.y, rect.w, rect.h, radius, {22, 32, 52, 255});
-	SDL_Texture *texture = Artwork(entry, wide && entry.coverArt ? ".icon" : ".cover");
+	SDL_Texture *texture = Artwork(entry, kind);
 	if (texture) {
 		SDL_SetTextureAlphaMod(texture, 255);
 		Picture(texture, rect, radius, false, true);
@@ -3717,7 +3779,7 @@ void Launcher::DrawLibrary() {
 		Entry &entry = games_[visible_[i]];
 		const SDL_FRect rect = CoverRect(i);
 		const bool selected = i == selection_ && !settingsFocus_;
-		Cover(entry, rect, selected, wideCards_[i]);
+		Cover(entry, rect, selected, wideCards_[i] && entry.coverArt ? ".icon" : ".cover");
 		if (titles_) {
 			Line({rect.x - 4, rect.y + rect.h + 3, rect.w + 8, 27}, entry.title, wideCards_[i] ? 18 : 16, selected ? INK : SOFT, 0, selected);
 		}
@@ -3834,6 +3896,7 @@ bool Launcher::Poll(SDL_Event *event, bool horizontalStick) {
 		if (!direction) {
 			return false;
 		}
+		inputAt_ = SDL_GetTicks();
 		*event = {};
 		event->type = SDL_EVENT_KEY_DOWN;
 		event->key.key = direction == -2 ? SDLK_UP : direction == 2 ? SDLK_DOWN : direction == -1 ? SDLK_LEFT : SDLK_RIGHT;
@@ -3846,10 +3909,12 @@ bool Launcher::Poll(SDL_Event *event, bool horizontalStick) {
 			event->key.key = repeatKey_;
 			event->key.repeat = true;
 			repeatAt_ = SDL_GetTicks() + NAV_REPEAT_INTERVAL_MS;
+			inputAt_ = SDL_GetTicks();
 			return true;
 		}
 		return stickEvent();
 	}
+	inputAt_ = SDL_GetTicks();
 	SDL_ConvertEventToRenderCoordinates(renderer_, event);
 	if (event->type == SDL_EVENT_QUIT) {
 		running_ = false;
@@ -4008,7 +4073,7 @@ int Launcher::Rows(UiText rawtitle, const std::function<std::vector<Row>()> &bui
 			}
 			Panel(MARGIN, TOP, picture.w + 40, picture.h + 40);
 			if (page.preview) {
-				Cover(*page.preview, picture, false);
+				Cover(*page.preview, picture, false, ".large");
 			} else if (image) {
 				SDL_SetTextureAlphaMod(image, 255);
 				Picture(image, picture, 12, false, true);
@@ -6869,7 +6934,7 @@ void Launcher::CoverSettings(Entry &entry) {
 		Background(PAGE_DIM);
 		PageHeader("Cover settings", entry.title);
 		Panel(MARGIN, TOP, 300, 430);
-		Cover(entry, {MARGIN + 20, TOP + 20, 260, 390}, false);
+		Cover(entry, {MARGIN + 20, TOP + 20, 260, 390}, false, ".large");
 		for (int i = 0; i < 2; ++i) {
 			const auto &card = cards[i];
 			Panel(card.x, card.y, card.w, card.h, selection == i);
