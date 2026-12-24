@@ -23,6 +23,7 @@
 #include "Common/Log.h"
 #include "Common/Thread/ThreadUtil.h"
 #include "Common/Data/Encoding/Utf8.h"
+#include "Common/StringUtils.h"
 
 #if PPSSPP_PLATFORM(SWITCH)
 #include <switch.h>
@@ -215,6 +216,8 @@ void SetCurrentThreadToProcessAffinity() {
 
 #ifdef TLS_SUPPORTED
 static thread_local const char *curThreadName;
+// A copy, since callers may pass a temporary.
+static thread_local char curThreadNameBuf[64];
 #endif
 
 #ifdef __MINGW32__
@@ -298,7 +301,8 @@ void SetCurrentThreadName(const char *threadName) {
 
 	// Set the locally known threadname using a thread local variable.
 #ifdef TLS_SUPPORTED
-	curThreadName = threadName;
+	truncate_cpy(curThreadNameBuf, threadName);
+	curThreadName = curThreadNameBuf;
 #endif
 }
 

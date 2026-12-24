@@ -385,10 +385,9 @@ static std::string FindGameUpdatePBOOT(const std::string &discId, const std::str
 	// update built in, and booting the stock update would replace its executable.
 	const std::string updateAppVer = sfo.GetValueString("APP_VER");
 	const std::string discAppVer = g_paramSFO.GetValueString("APP_VER");
-	int updateMajor, updateMinor, discMajor, discMinor;
-	if (sscanf(updateAppVer.c_str(), "%d.%d", &updateMajor, &updateMinor) == 2 &&
-		sscanf(discAppVer.c_str(), "%d.%d", &discMajor, &discMinor) == 2 &&
-		(updateMajor < discMajor || (updateMajor == discMajor && updateMinor <= discMinor))) {
+	const int updateVer = ParamSFOData::VersionToInt(updateAppVer);
+	const int discVer = ParamSFOData::VersionToInt(discAppVer);
+	if (updateVer > 0 && discVer > 0 && updateVer <= discVer) {
 		NOTICE_LOG(Log::Loader, "Ignoring '%s': its app version %s isn't newer than the disc's %s",
 			path.c_str(), updateAppVer.c_str(), discAppVer.c_str());
 		return std::string();
@@ -688,13 +687,9 @@ bool Load_PSP_ELF_PBP(FileLoader *fileLoader, std::string_view discId, bool load
 	std::string finalName = ms_path + file;
 
 	std::string homebrewName = PSP_CoreParameter().fileToStart.ToVisualString();
-	std::size_t lslash = homebrewName.find_last_of('/');
-	std::size_t rslash = homebrewName.find_last_of('\\');
-	if (lslash != homebrewName.npos) {
-		homebrewName = homebrewName.substr(lslash + 1);
-	}
-	if (rslash != homebrewName.npos) {
-		homebrewName = homebrewName.substr(rslash + 1);
+	std::size_t slash = homebrewName.find_last_of("/\\");
+	if (slash != homebrewName.npos) {
+		homebrewName = homebrewName.substr(slash + 1);
 	}
 	std::string discID = g_paramSFO.GetDiscID();
 	std::string discVersion = g_paramSFO.GetValueString("DISC_VERSION");

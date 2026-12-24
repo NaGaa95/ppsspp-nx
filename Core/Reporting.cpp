@@ -27,6 +27,7 @@
 #include <cstdarg>
 #include <cstring>
 #include <memory>
+#include <system_error>
 
 // for crc32
 extern "C" {
@@ -61,6 +62,7 @@ extern "C" {
 #include "Core/HLE/Plugins.h"
 #include "Core/HLE/sceKernelMemory.h"
 #include "Core/HLE/sceKernelModule.h"
+#include "Core/HLE/sceNetAdhoc.h"
 #include "Core/HLE/scePower.h"
 #include "Core/HW/Display.h"
 #include "Core/Util/GameDB.h"
@@ -115,6 +117,8 @@ namespace Reporting
 		int crashManual = -1;
 		// Crash reports only: the loaded modules, as JSON. Empty leaves the field out.
 		std::string modules;
+		// Crash reports only: the ad hoc state, as JSON. Empty leaves the field out.
+		std::string adhoc;
 		// Where to send it, if not the configured server.
 		std::string host;
 	};
@@ -212,7 +216,18 @@ namespace Reporting
 		crcFilename = gamePath;
 		crcPending = true;
 		crcCancel = false;
-		crcThread = std::thread(CalculateCRCThread);
+		if (crcThread.joinable()) {
+			// A finished calculation for another game that nobody retrieved.
+			crcThread.join();
+		}
+		try {
+			crcThread = std::thread(CalculateCRCThread);
+		} catch (const std::system_error &e) {
+			// Out of threads or memory. Record a failed CRC like the thread does, so RetrieveCRC doesn't wait forever.
+			ERROR_LOG(Log::System, "Couldn't start the CRC thread: %s", e.what());
+			crcResults[gamePath] = 0;
+			crcPending = false;
+		}
 	}
 
 	bool HasCRC(const Path &gamePath) {
@@ -625,6 +640,9 @@ namespace Reporting
 			if (!payload.modules.empty()) {
 				postdata.Add("modules", payload.modules);
 			}
+			if (!payload.adhoc.empty()) {
+				postdata.Add("adhoc", payload.adhoc);
+			}
 			// We tend to get corrupted data, this acts as a very primitive verification check.
 			postdata.Add("verify", payload.string1 + payload.string2);
 
@@ -845,6 +863,24 @@ namespace Reporting
 		return writer.str();
 	}
 
+	// Whether the game was in multiplayer, as {"inited": true, "ctl_state": 1, ...}. The ad hoc
+	// modules are HLE, so they don't show up in the module list.
+	static std::string AdhocJson() {
+		const NetAdhocReportState state = NetAdhoc_GetReportState();
+		json::JsonWriter writer;
+		writer.begin();
+		writer.writeBool("inited", state.inited);
+		writer.writeBool("ctl_inited", state.ctlInited);
+		writer.writeBool("matching_inited", state.matchingInited);
+		writer.writeBool("game_mode", state.gameMode);
+		writer.writeInt("ctl_state", state.ctlState);
+		writer.writeBool("relay", state.relay);
+		writer.writeInt("pdp_sockets", state.pdpSockets);
+		writer.writeInt("ptp_sockets", state.ptpSockets);
+		writer.end();
+		return writer.str();
+	}
+
 	static std::string CrashKey(const std::string &formatted) {
 		return CurrentGameID() + " " + formatted;
 	}
@@ -889,6 +925,7 @@ namespace Reporting
 		payload.string2 = value;
 		payload.crashManual = userRequested ? 1 : 0;
 		payload.modules = ModulesJson();
+		payload.adhoc = AdhocJson();
 		if (userRequested) {
 			payload.host = DEFAULT_HOST;
 		}

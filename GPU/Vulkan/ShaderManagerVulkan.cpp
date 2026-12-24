@@ -233,6 +233,10 @@ uint64_t ShaderManagerVulkan::UpdateUniforms(bool useBufferedRendering, bool pix
 		VRUpdateUniforms(&uniforms_->ub_base, &uniforms_->ub_vr, dirty);
 		// It rewrote the view and the VR block for this draw, so the base buffer is pushed again.
 		dirty |= DIRTY_VIEWMATRIX;
+	} else if (gstate_c.Use(GPU_USE_SIMPLE_STEREO_PERSPECTIVE) && (dirty & (DIRTY_VIEWMATRIX | DIRTY_PROJMATRIX))) {
+		// The eye sides follow the projection's X mirroring, and 2D draws get none.
+		StereoUpdateUniforms(&uniforms_->ub_base, &uniforms_->ub_vr);
+		dirty |= DIRTY_VIEWMATRIX;
 	}
 	gstate_c.CleanUniforms();
 	return dirty;
@@ -378,7 +382,6 @@ enum class VulkanCacheDetectFlags {
 };
 
 #define CACHE_HEADER_MAGIC 0xff51f420 
-#define CACHE_VERSION 69
 
 struct VulkanCacheHeader {
 	uint32_t magic;
@@ -400,8 +403,8 @@ bool ShaderManagerVulkan::LoadCacheFlags(FILE *f, DrawEngineVulkan *drawEngine) 
 		WARN_LOG(Log::G3D, "Shader cache magic mismatch");
 		return false;
 	}
-	if (header.version != CACHE_VERSION) {
-		WARN_LOG(Log::G3D, "Shader cache version mismatch, %d, expected %d", header.version, CACHE_VERSION);
+	if (header.version != SHADER_CACHE_VERSION) {
+		WARN_LOG(Log::G3D, "Shader cache version mismatch, %d, expected %d", header.version, SHADER_CACHE_VERSION);
 		return false;
 	}
 
@@ -486,7 +489,7 @@ bool ShaderManagerVulkan::LoadCache(FILE *f) {
 void ShaderManagerVulkan::SaveCache(FILE *f, DrawEngineVulkan *drawEngine) {
 	VulkanCacheHeader header{};
 	header.magic = CACHE_HEADER_MAGIC;
-	header.version = CACHE_VERSION;
+	header.version = SHADER_CACHE_VERSION;
 	header.useFlags = gstate_c.GetUseFlags();
 	header.detectFlags = 0;
 	header.numVertexShaders = (int)vsCache_.size();

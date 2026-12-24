@@ -935,6 +935,16 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 		}
 	}
 
+	// Like --vsh, when there's nothing else to start with. Without an XMB installed, it's ignored, and a
+	// debugger client expects the app as it normally starts.
+	if (boot_filename.empty() && g_Config.bLaunchXmbAtStartup && !cmdLineOptions.startScreen.has_value() && !cmdLineOptions.DebuggerPort().has_value()) {
+		boot_filename = GetVSHBootPath();
+		if (!boot_filename.empty()) {
+			INFO_LOG(Log::System, "Launching the XMB at startup");
+			skipLogo = true;
+		}
+	}
+
 	if (cmdLineOptions.log.has_value() && !cmdLineOptions.log.value().empty()) {
 		// Start logging immediately.
 		g_logManager.EnableOutput(LogOutput::File);
@@ -1288,7 +1298,8 @@ bool CreateGlobalPipelines() {
 	}
 
 	InputLayout *inputLayout = ui_draw2d.CreateInputLayout(g_draw);
-	BlendState *blendNormal = g_draw->CreateBlendState({ true, 0xF, BlendFactor::ONE, BlendFactor::ONE_MINUS_SRC_ALPHA });
+	// Premultiplied "over" for alpha too, so an opaque UI leaves the backbuffer opaque.
+	BlendState *blendNormal = g_draw->CreateBlendState({ true, 0xF, BlendFactor::ONE, BlendFactor::ONE_MINUS_SRC_ALPHA, BlendOp::ADD, BlendFactor::ONE, BlendFactor::ONE_MINUS_SRC_ALPHA, BlendOp::ADD });
 	DepthStencilState *depth = g_draw->CreateDepthStencilState({ false, false, Comparison::LESS });
 	RasterState *rasterNoCull = g_draw->CreateRasterState({});
 

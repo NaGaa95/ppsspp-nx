@@ -454,6 +454,7 @@ tests_good = [
   "threads/callbacks/refer",
   "threads/callbacks/releasewait",
   "threads/callbacks/waittypes",
+  "threads/callbacks/noncbwait",
   "threads/events/events",
   "threads/events/cancel/cancel",
   "threads/events/clear/clear",
@@ -551,7 +552,6 @@ tests_good = [
   "threads/tls/partition",
   "threads/tls/kernel/partition",
   "threads/threads/kernel/priority",
-  "gpu/ge/kernel/edramsize",
   "threads/tls/delete",
   "threads/tls/get",
   "threads/tls/free",
@@ -751,6 +751,7 @@ tests_next = [
   "font/openmem",
   "gpu/displaylist/state",
   "gpu/ge/edramswizzle",
+  "gpu/ge/kernel/edramsize",  # recorded on a slim (4MB EDRAM)
   "gpu/primitives/indices32",
   "gpu/signals/continue",
   # Old SDK: a stall update from inside a SUSPEND handler is remembered, but not applied to the GE. See docs/sceGe.md.

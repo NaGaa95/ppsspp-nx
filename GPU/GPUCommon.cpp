@@ -1533,8 +1533,14 @@ void GPUCommon::Execute_BoundingBox(u32 op, u32 diff) {
 	// The PSP only seems to vary the result based on a single range of 0x100.
 	if (count > 0x200) {
 		// The second to last set of 0x100 is checked (even for odd counts.)
-		size_t skipSize = (count - 0x200) * dec->VertexSize();
-		currentList->bboxResult = drawEngineCommon_->TestBoundingBox((const uint8_t *)control_points + skipSize, inds, 0x100, dec, vertType);
+		const u32 skipSize = (count - 0x200) * dec->VertexSize();
+		// The indices were only range-checked against the unshifted vertex address.
+		if (useInds && !IsValidDrawRange(gstate_c.vertexAddr + skipSize, gstate_c.indexAddr, 0x100, vertType, dec->VertexSize())) {
+			ERROR_LOG(Log::G3D, "Invalid inds in bounding box check");
+			currentList->bboxResult = true;
+		} else {
+			currentList->bboxResult = drawEngineCommon_->TestBoundingBox((const uint8_t *)control_points + skipSize, inds, 0x100, dec, vertType);
+		}
 	} else if (count > 0x100) {
 		int checkSize = count - 0x100;
 		currentList->bboxResult = drawEngineCommon_->TestBoundingBox(control_points, inds, checkSize, dec, vertType);
@@ -1669,7 +1675,8 @@ void GPUCommon::FlushImm() {
 		gstate_c.Dirty(DIRTY_VERTEXSHADER_STATE | DIRTY_FRAGMENTSHADER_STATE | DIRTY_RASTER_STATE | DIRTY_VIEWPORTSCISSOR_STATE | DIRTY_UVSCALEOFFSET);
 	}
 
-	drawEngineCommon_->DispatchSubmitImm(immPrim_, immBuffer_, immCount_, cullMode, immFirstSent_);
+	// immCount_ keeps counting past the buffer on overrun, so clamp it.
+	drawEngineCommon_->DispatchSubmitImm(immPrim_, immBuffer_, std::min(immCount_, (int)MAX_IMMBUFFER_SIZE), cullMode, immFirstSent_);
 	immCount_ = 0;
 	immFirstSent_ = true;
 

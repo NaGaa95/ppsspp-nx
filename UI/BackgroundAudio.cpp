@@ -486,7 +486,8 @@ bool BackgroundAudio::Play() {
 	double now = time_now_d();
 	int sz = PREVIEW_SAMPLE_RATE / 60;
 	if (lastPlaybackTime_ > 0.0 && lastPlaybackTime_ <= now) {
-		sz = (int)((now - lastPlaybackTime_) * PREVIEW_SAMPLE_RATE);
+		// Clamp before converting: after a long gap the count doesn't fit in an int, and x86 turns it into INT_MIN.
+		sz = (int)std::min((now - lastPlaybackTime_) * (double)PREVIEW_SAMPLE_RATE, (double)(BUFSIZE / 2));
 	}
 
 	sz = std::min(BUFSIZE / 2, sz);

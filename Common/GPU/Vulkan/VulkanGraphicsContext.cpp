@@ -65,6 +65,7 @@
 #include "Common/GPU/Vulkan/VulkanGraphicsContext.h"
 #include "Common/Data/Text/Parsers.h"
 #include "Common/StringUtils.h"
+#include "Common/TimeUtil.h"
 #include "GPU/Vulkan/VulkanUtil.h"
 
 #ifdef _DEBUG
@@ -379,10 +380,7 @@ void VulkanGraphicsContext::Resize() {
 		: VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT);
 #endif
 
-	if (!vulkan_->InitSwapchain(presentMode)) {
-		ERROR_LOG(Log::G3D, "Failed to recreate Vulkan swapchain: %s", vulkan_->InitError().c_str());
-		return;
-	}
+	swapchainRetryTime_ = vulkan_->InitSwapchain(presentMode) ? 0.0 : time_now_d() + 0.5;
 	draw_->HandleEvent(Draw::Event::GOT_BACKBUFFER, vulkan_->GetBackbufferWidth(), vulkan_->GetBackbufferHeight());
 }
 
@@ -393,6 +391,8 @@ void VulkanGraphicsContext::Poll() {
 	} else if (vulkan_->IsSwapchainInited() && windowRestored_) {
 		Resize();
 		windowRestored_ = false;
+	} else if (vulkan_->IsSwapchainInited() && swapchainRetryTime_ != 0.0 && time_now_d() >= swapchainRetryTime_) {
+		Resize();
 	}
 }
 

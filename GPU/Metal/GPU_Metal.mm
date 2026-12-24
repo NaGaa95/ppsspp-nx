@@ -73,9 +73,7 @@ GPU_Metal::GPU_Metal(GraphicsContext *gfxCtx, Draw::DrawContext *draw) : GPUComm
 
 namespace {
 
-// Increase when the stored keys change meaning (MetalPipelineKey, the shader IDs, the formats).
 constexpr uint32_t METAL_CACHE_MAGIC = 0x4C54534D;  // "MSTL"
-constexpr uint32_t METAL_CACHE_VERSION = 3;
 
 struct MetalCacheHeader {
 	uint32_t magic;
@@ -106,7 +104,7 @@ void GPU_Metal::LoadCache(const Path &filename) {
 		return;
 	}
 	MetalCacheHeader header{};
-	bool ok = fread(&header, sizeof(header), 1, f) == 1 && header.magic == METAL_CACHE_MAGIC && header.version == METAL_CACHE_VERSION &&
+	bool ok = fread(&header, sizeof(header), 1, f) == 1 && header.magic == METAL_CACHE_MAGIC && header.version == SHADER_CACHE_VERSION &&
 		header.pipelineRecordSize == drawEngine_->PipelineRecordSize();
 	if (ok && header.useFlags != gstate_c.GetUseFlags()) {
 		// The IDs carry the flags they were made with, so this just means some of them won't be used.
@@ -136,7 +134,7 @@ void GPU_Metal::SaveCache(const Path &filename) {
 	}
 	MetalCacheHeader header{};
 	header.magic = METAL_CACHE_MAGIC;
-	header.version = METAL_CACHE_VERSION;
+	header.version = SHADER_CACHE_VERSION;
 	header.useFlags = gstate_c.GetUseFlags();
 	header.pipelineRecordSize = drawEngine_->PipelineRecordSize();
 	header.numVertexShaders = shaderManagerMetal_->GetNumVertexShaders();
@@ -174,6 +172,12 @@ u32 GPU_Metal::CheckGPUFeatures() const {
 	uint32_t fmt565 = draw_->GetDataFormatSupport(Draw::DataFormat::R5G6B5_UNORM_PACK16);
 	if ((fmt4444 & Draw::FMT_TEXTURE) && (fmt565 & Draw::FMT_TEXTURE) && (fmt1555 & Draw::FMT_TEXTURE)) {
 		features |= GPU_USE_16BIT_FORMATS;
+	}
+	if (g_Config.bStereoRendering && draw_->GetDeviceCaps().multiViewSupported) {
+		features |= GPU_USE_SINGLE_PASS_STEREO;
+		features |= GPU_USE_SIMPLE_STEREO_PERSPECTIVE;
+		// Framebuffers have a layer per eye, and shaders that texture from them sample the eye's layer.
+		features |= GPU_USE_FRAMEBUFFER_ARRAYS;
 	}
 	return CheckGPUFeaturesLate(features);
 }

@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <mutex>
+#include <random>
 #include <set>
 #include <type_traits>
 #include <sstream>
@@ -167,24 +168,36 @@ int DefaultDepthRaster() {
 #endif
 }
 
-std::string CreateRandMAC() {
-	std::stringstream randStream;
-	srand(time(nullptr));
-	for (int i = 0; i < 6; i++) {
-		u32 value = rand() % 256;
-		if (i == 0) {
-			// Making sure the 1st 2-bits on the 1st byte of OUI are zero to prevent issue with some games (ie. Gran Turismo)
-			value &= 0xfc;
-		}
-		if (value <= 15)
-			randStream << '0' << std::hex << value;
-		else
-			randStream << std::hex << value;
-		if (i < 5) {
-			randStream << ':'; //we need a : between every octet
-		}
+bool IsUsableMAC(const std::string &str) {
+	uint8_t mac[6];
+	if (str.size() != 17 || !ParseMacAddress(str, mac)) {
+		return false;
 	}
-	return randStream.str();
+	// The firmware's pspnet_adhoc refuses any address with the group (multicast) bit set, other than
+	// broadcast, so peers can't PDP send or PTP connect to it.
+	if (mac[0] & 1) {
+		return false;
+	}
+	return mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5];
+}
+
+std::string CreateRandMAC() {
+	// Seeding rand() with the time gave two instances started in the same second the same address.
+	std::random_device rd;
+	// Mix in the clock too, in case random_device is deterministic (as on some older MinGW).
+	uint64_t t = time_now_raw();
+	std::seed_seq seed{ rd(), rd(), (uint32_t)t, (uint32_t)(t >> 32) };
+	std::mt19937 gen(seed);
+	std::uniform_int_distribution<int> dist(0, 255);
+	uint8_t mac[6];
+	do {
+		for (int i = 0; i < 6; i++) {
+			mac[i] = (uint8_t)dist(gen);
+		}
+		// Clear the group bit (see IsUsableMAC) and the locally-administered bit (Gran Turismo has trouble with it).
+		mac[0] &= 0xfc;
+	} while ((mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0);
+	return StringFromFormat("%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
 
 static int DefaultCpuCore() {
@@ -497,6 +510,8 @@ static constexpr ConfigSetting generalSettings[] = {
 	ConfigSetting("CacheFullIsoInRam", SETTING(g_Config, bCacheFullIsoInRam), false, CfgFlag::PER_GAME)
 		.Label(I18NCat::SYSTEM, "Cache full ISO in RAM"),
 	ConfigSetting("AutoUpgradeFirmware", SETTING(g_Config, bAutoUpgradeFirmware), true, CfgFlag::DEFAULT),
+	ConfigSetting("LaunchXmbAtStartup", SETTING(g_Config, bLaunchXmbAtStartup), false, CfgFlag::DEFAULT)
+		.Label(I18NCat::SYSTEM, "Launch XMB at startup"),
 	ConfigSetting("CSOPreset", SETTING(g_Config, iCSOPreset), 0, CfgFlag::DEFAULT),
 	ConfigSetting("PackKeepOriginal", SETTING(g_Config, bPackKeepOriginal), false, CfgFlag::DEFAULT),
 	ConfigSetting("RemoteISOPort", SETTING(g_Config, iRemoteISOPort), 0, CfgFlag::DEFAULT)
@@ -1082,6 +1097,9 @@ static constexpr ConfigSetting graphicsSettings[] = {
 		.Label(I18NCat::GRAPHICS, "Auto FrameSkip").OnChanged(&OnAutoFrameSkipChanged),
 	ConfigSetting("StereoRendering", SETTING(g_Config, bStereoRendering), false, CfgFlag::PER_GAME)
 		.Label(I18NCat::GRAPHICS, "Stereo rendering"),
+	// Of the default, 6.5 cm at the game's world scale (compatvr.ini).
+	ConfigSetting("StereoSeparation", SETTING(g_Config, fStereoSeparation), 100.0f, CfgFlag::PER_GAME)
+		.Label(I18NCat::GRAPHICS, "Stereo separation").Range(0.0f, 500.0f, 10.0f).Units("%"),
 	ConfigSetting("StereoToMonoShader", SETTING(g_Config, sStereoToMonoShader), "RedBlue", CfgFlag::PER_GAME),
 	// Read before the new settings, which use them as defaults.
 	ConfigSetting("FrameRate", SETTING(g_Config, iLegacyFpsLimit1), 0, CfgFlag::PER_GAME | CfgFlag::DONT_SAVE),
@@ -1587,7 +1605,7 @@ static constexpr ConfigSetting networkSettings[] = {
 		.Label(I18NCat::DEVELOPER, "Don't download infra-dns.json"),
 	ConfigSetting("proAdhocServerList", SETTING(g_Config, vCustomAdhocServerList), &emptyList, CfgFlag::DEFAULT),  // Customizable server list.
 	ConfigSetting("RelayAdhocServerList", SETTING(g_Config, vCustomAdhocServerListWithRelay), &emptyList, CfgFlag::DEFAULT),  // Customizable server list.
-	ConfigSetting("AdhocServerListUrl", SETTING(g_Config, sAdhocServerListUrl), "http://metadata.ppsspp.org/adhoc-servers.json", CfgFlag::DEFAULT),  // URL for the server list. Can be set to a local path too.
+	ConfigSetting("AdhocServerListUrl", SETTING(g_Config, sAdhocServerListUrl), Config::ADHOC_SERVER_LIST_URL, CfgFlag::DEFAULT),  // URL for the server list. Can be set to a local path too.
 	ConfigSetting("EnableNetworkChat", SETTING(g_Config, bEnableNetworkChat), false, CfgFlag::PER_GAME)
 		.Label(I18NCat::NETWORKING, "Enable network chat"),
 	ConfigSetting("ChatButtonPosition", SETTING(g_Config, iChatButtonPosition), (int)ScreenEdgePosition::BOTTOM_LEFT, CfgFlag::PER_GAME)
@@ -2039,6 +2057,11 @@ void Config::Load(const char *iniFileName, const char *controllerIniFilename) {
 			WARN_LOG(Log::Config, "Forcing JIT off due to unavailablility");
 			iCpuCore = (int)CPUCore::IR_INTERPRETER;
 		}
+	}
+
+	// The ini keeps the old default URL, so move it to the new one. A URL the user set stays.
+	if (sAdhocServerListUrl == ADHOC_SERVER_LIST_URL_STATIC) {
+		sAdhocServerListUrl = ADHOC_SERVER_LIST_URL;
 	}
 
 	if (iMaxRecent > 0) {
