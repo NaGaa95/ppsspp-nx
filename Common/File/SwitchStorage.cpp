@@ -1570,7 +1570,7 @@ bool SafelyEjectUsb(const std::string& id, std::string* error)
 	if (!found)
 	{
 		if (error)
-			*error = "The USB drive is no longer connected";
+			*error = "USB drive is not connected";
 		return false;
 	}
 	// A file being closed can hold it for a moment

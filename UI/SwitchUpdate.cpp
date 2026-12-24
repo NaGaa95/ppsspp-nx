@@ -329,14 +329,14 @@ bool DownloadRelease(const ReleaseInfo &release, const std::string &executablePa
 		return false;
 	}
 	if (!HasDownloadSpace(executablePath, release.assetSize)) {
-		*error = "There is not enough free SD card space for this update.";
+		*error = "Check available storage space.";
 		return false;
 	}
 	std::string temporary = executablePath + ".update.tmp";
 	std::remove(temporary.c_str());
 	FILE *file = std::fopen(temporary.c_str(), "wb");
 	if (!file) {
-		*error = "Could not create the update file on the SD card.";
+		*error = "Check available storage space.";
 		return false;
 	}
 	// (curl hands over 16 KiB at a time)
@@ -369,7 +369,7 @@ bool DownloadRelease(const ReleaseInfo &release, const std::string &executablePa
 	if (attempt != Attempt::COMPLETE || !fileOK) {
 		std::remove(temporary.c_str());
 		if (!fileOK)
-			*error = "The update could not be written to the SD card.";
+			*error = "Check available storage space.";
 		return false;
 	}
 	std::array<u8, SHA256_HASH_SIZE> actualHash{};

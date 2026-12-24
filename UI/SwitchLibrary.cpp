@@ -495,7 +495,7 @@ bool SaveSmbShare(const SwitchStorage::SmbShare &share, std::string *error) {
 		});
 	if (!validId || share.server.empty() || share.share.empty()) {
 		if (error)
-			*error = "A valid server, share, and name are required";
+			*error = "Enter a server and a share name.";
 		return false;
 	}
 	SwitchStorage::UnmountSmb(share.id);
@@ -582,7 +582,7 @@ bool ResolveForwarderTarget(std::string_view target, std::string *gamePath, std:
 	if (target.substr(0, kForwarderTargetPrefix.size()) != kForwarderTargetPrefix) {
 		*gamePath = target;
 		const Path path(*gamePath);
-		return path.Type() != PathType::NATIVE || File::Exists(path) || fail("The game used by this forwarder could not be found.");
+		return path.Type() != PathType::NATIVE || File::Exists(path) || fail("The game of this shortcut could not be found.");
 	}
 	const std::string_view encoded = target.substr(kForwarderTargetPrefix.size());
 	const size_t typeEnd = encoded.find(':');
@@ -610,12 +610,12 @@ bool ResolveForwarderTarget(std::string_view target, std::string *gamePath, std:
 				sleep_ms(100, "forwarder-usb-mount");
 		}
 		if (root.empty())
-			return fail("The USB drive used by this forwarder is not connected.");
+			return fail("USB drive is not connected");
 	} else if (type == "smb") {
 		const auto shares = ParseSmbShares(ReadConfig());
 		const auto share = std::find_if(shares.begin(), shares.end(), [&](const auto &item) { return item.id == id; });
 		if (share == shares.end())
-			return fail("The SMB share used by this forwarder is no longer configured.");
+			return fail("Could not connect to the SMB share");
 		if (!SwitchStorage::MountSmb(*share, error)) {
 			gamePath->clear();
 			return false;
@@ -627,7 +627,7 @@ bool ResolveForwarderTarget(std::string_view target, std::string *gamePath, std:
 
 	*gamePath = AppendRelative(root, relative);
 	if (gamePath->size() >= FS_MAX_PATH || !File::Exists(Path(*gamePath)))
-		return fail("The game used by this forwarder could not be found.");
+		return fail("The game of this shortcut could not be found.");
 	return true;
 }
 

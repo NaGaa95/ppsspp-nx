@@ -5228,7 +5228,7 @@ void Launcher::Updates() {
 			status = Tr("Update cancelled");
 			break;
 		case SwitchUpdateState::Error:
-			status = snapshot.error;
+			status = Tr(snapshot.error);
 			break;
 		default:
 			status = Tr("Installing update...");
@@ -5609,15 +5609,8 @@ void Launcher::FrameGeneration(Entry *entry) {
 
 		Row dllRow{"Lossless.dll", installed ? "Installed" : "Not installed",
 			 [this](int) {
-#if defined(__SWITCH2__)
-				 Message("Lossless Scaling", "Synthesizes intermediate frames (Fixed 2x-4x or Adaptive up to 120 FPS on a 120 Hz display).\n"
-											 "Place your compatible Lossless.dll in sdmc:/config/lsfg/.\nThe library is supplied "
-											 "separately.");
-#else
-				 Message("Lossless Scaling", "Synthesizes intermediate frames (Fixed 2x-4x or Adaptive up to 60 FPS).\n"
-											 "Place your compatible Lossless.dll in sdmc:/config/lsfg/.\nThe library is supplied "
-											 "separately.");
-#endif
+				 Message("Lossless Scaling", "Adds frames in between: 2x to 4x, or up to a target frame rate.\nPlace your compatible "
+											 "Lossless.dll in sdmc:/config/lsfg/.\nThe library is supplied separately.");
 			 }};
 		dllRow.valueColor = SdlColor(SwitchUI::StatusColor(installed));
 		rows.push_back(std::move(dllRow));
@@ -6227,9 +6220,11 @@ void Launcher::AchievementSettings(Entry *entry) {
 						 Achievements::Logout();
 					 }
 					 if (!cancelled && running_) {
-						 Message(Achievements::IsLoggedIn() ? "Signed in" : "Sign-in failed",
-								 Achievements::IsLoggedIn() ? g_Config.sAchievementsUserName
-															: "Check your username, password and network connection.");
+						 if (Achievements::IsLoggedIn()) {
+							 Message("Signed in", g_Config.sAchievementsUserName);
+						 } else {
+							 Message("Sign-in failed", "Check your username, password and network connection.");
+						 }
 					 }
 				 }});
 		}
@@ -8465,7 +8460,7 @@ void Launcher::CreateShortcut(Entry &entry) {
 						ok = SwitchForwarder_Create(entry.path.ToString(), name, author, icon, &error);
 					},
 					false);
-				Message(ok ? "HOME shortcut installed" : "Could not install shortcut", ok ? name : error);
+				Message(ok ? "HOME shortcut installed" : "Could not install shortcut", ok ? std::string_view(name) : Tr(error));
 				if (ok) {
 					appearance_->Set("ShortcutAuthor", author);
 					return;
@@ -8531,7 +8526,7 @@ void Launcher::AppletInstaller() {
 			action = "Quit";
 		} else if (state == State::FAILED) {
 			title = Tr("Could not install shortcut");
-			text = error;
+			text = Tr(error);
 			action = "Retry";
 		}
 		float y = picture.y + 28;
