@@ -1,5 +1,5 @@
 #include "UI/SwitchLibrary.h"
-#include "Common/Common.h"
+#include "Common/Log.h"
 #include "Core/FileLoaders/PS1EbootFileLoader.h"
 
 #include <algorithm>
@@ -52,6 +52,8 @@ std::string Trim(std::string value) {
 std::map<std::string, std::string> ReadConfig() {
 	std::map<std::string, std::string> values;
 	FILE *file = std::fopen(kConfigPath, "rb");
+	if (!file)
+		file = std::fopen((std::string(kConfigPath) + SwitchStorage::kReplacedSuffix).c_str(), "rb");
 	if (!file)
 		return values;
 	char line[4096];
@@ -158,7 +160,6 @@ std::string MakeExternalForwarderTarget(std::string_view type, std::string_view 
 void SaveConfigLocked() {
 	File::CreateFullPath(Path("/switch/ppsspp-nx"));
 	const Path temporary(std::string(kConfigPath) + ".tmp");
-	const Path backup(std::string(kConfigPath) + ".old");
 	FILE *file = File::OpenCFile(temporary, "wb");
 	if (!file)
 		return;
@@ -179,21 +180,11 @@ void SaveConfigLocked() {
 			i, CleanValue(share.share).c_str(), i, CleanValue(share.path).c_str(), i, CleanValue(share.user).c_str(),
 			i, CleanValue(share.password).c_str(), i, CleanValue(share.domain).c_str(), i, share.autoMount ? 1 : 0);
 	}
-	std::fclose(file);
-	const Path current(kConfigPath);
-	File::Delete(backup, true);
-	const bool hadCurrent = File::Exists(current);
-	if (hadCurrent && !File::Rename(current, backup)) {
+	const bool complete = !std::ferror(file);
+	if (std::fclose(file) != 0 || !complete || !SwitchStorage::RenameOver(temporary, Path(kConfigPath))) {
+		ERROR_LOG(Log::System, "Could not save %s", kConfigPath);
 		File::Delete(temporary, true);
-		return;
 	}
-	if (!File::Rename(temporary, current)) {
-		if (hadCurrent)
-			File::Rename(backup, current);
-		File::Delete(temporary, true);
-		return;
-	}
-	File::Delete(backup, true);
 }
 
 std::string RelativeFromRoot(const std::string &path, const std::string &root) {

@@ -255,6 +255,11 @@ std::vector<File::FileInfo> FolderEntries(const Path &folder) {
 	return entries;
 }
 
+// For something that waits for it: before what the library still has to read of all the other games.
+std::shared_ptr<GameInfo> InfoNow(const Path &path, GameInfoFlags flags) {
+	return g_gameInfoCache->GetInfo(nullptr, path, flags, nullptr, GameInfoFlags::EMPTY, TaskPriority::HIGH);
+}
+
 bool SameOrBelow(const Path &source, const Path &target) {
 	// SD paths have two spellings, and FAT/exFAT paths are case insensitive.
 	auto normalized = [](const Path &path) {
@@ -285,6 +290,7 @@ struct Entry {
 	bool coverArt = false;
 	bool vsh = false;
 	bool ps1 = false;
+	bool known = false;
 	GameRegion region = GameRegion::UNKNOWN;
 	std::shared_ptr<GameInfo> info;
 };
@@ -403,6 +409,24 @@ struct Pixels {
 	int height = 0;
 	std::vector<uint8_t> data;
 };
+
+// What launcher.ini remembers of a game, for the time until its file is read again.
+std::string KnownGame(const Entry &game) {
+	return StringFromFormat("%d|%d|%s|%s", (int)game.region, game.ps1 ? 1 : 0, game.id.empty() ? "-" : game.id.c_str(), game.title.c_str());
+}
+
+void ReadKnownGame(const std::string &text, Entry *game) {
+	int region = 0, ps1 = 0, length = 0;
+	char id[32]{};
+	if (sscanf(text.c_str(), "%d|%d|%31[^|]|%n", &region, &ps1, id, &length) != 3 || !length || !text[length]) {
+		return;
+	}
+	game->region = (GameRegion)region;
+	game->ps1 = ps1 != 0;
+	game->id = strcmp(id, "-") ? id : "";
+	game->title = text.substr(length);
+	game->known = true;
+}
 
 std::string BindingName(const KeyMap::MultiInputMapping &binding) {
 	std::string text;
@@ -755,6 +779,7 @@ private:
 	void PumpArtwork();
 	void QueueArtwork(Entry &entry, const char *kind);
 	void InvalidateArtwork(Entry &entry);
+	void RetryArtwork();
 	bool Poll(SDL_Event *event, bool horizontalStick = false);
 	int Navigate(const SDL_Event &event);
 	bool Confirm(const SDL_Event &event) const;
@@ -810,6 +835,7 @@ private:
 	int ArtworkPicker(const std::vector<SteamGridDBArtwork> &artwork, bool background, bool icons = false, UiText gameName = {});
 	void DownloadArtwork(Entry &entry, bool background);
 	void ImportCover(Entry &entry);
+	void RefreshXmb();
 	void LaunchXMB();
 	void LaunchFile(const Path &path);
 	void LoadStore();
@@ -1451,7 +1477,7 @@ void Launcher::GameInformation(Entry &entry) {
 		return;
 	}
 	const auto flags = GameInfoFlags::SIZE | GameInfoFlags::UNCOMPRESSED_SIZE | GameInfoFlags::SAVEDATA_SIZE;
-	entry.info = g_gameInfoCache->GetInfo(nullptr, entry.path, flags);
+	entry.info = InfoNow(entry.path, flags);
 	Busy("Reading game information", [&](const auto &) { entry.info->WaitUntilReady(flags); }, false);
 	std::vector<Row> rows;
 	const std::string title = entry.info->GetTitle();
@@ -1754,6 +1780,12 @@ void Launcher::AchievementBrowser(Entry *entry) {
 	Achievements::UnloadGame();
 }
 
+// After a change of the firmware. (The open pages can hold an entry of the library, so that loads again when they are closed.)
+void Launcher::RefreshXmb() {
+	xmbPath_ = GetVSHBootPath();
+	libraryGeneration_ = UINT64_MAX;
+}
+
 void Launcher::LaunchXMB() {
 	xmbPath_ = GetVSHBootPath();
 	if (xmbPath_.empty()) {
@@ -1853,7 +1885,7 @@ void Launcher::LaunchFile(const Path &path) {
 			return;
 		}
 		g_BackgroundAudio.SFX().ReloadSamples();
-		LoadLibrary();
+		RefreshXmb();
 		if (xmbPath_.empty()) {
 			Message("Firmware installed", stats.firmwareVersion);
 		} else if (Ask("Firmware installed", stats.firmwareVersion + "\n\n" + std::string(Tr("Launch the PSP XMB now?")))) {
@@ -2136,6 +2168,12 @@ void Launcher::SaveAppearance() {
 	recent->Clear();
 	for (size_t i = 0; i < recentKeys_.size(); ++i) {
 		recent->Set(StringFromInt((int)i), recentKeys_[i]);
+	}
+	Section *titles = ini_.GetOrCreateSection("Titles");
+	for (const Entry &game : games_) {
+		if (game.known) {
+			titles->Set(game.key, KnownGame(game));
+		}
 	}
 	if (!WriteLauncherConfig(ini_)) {
 		ERROR_LOG(Log::System, "Could not save launcher settings");
@@ -2530,7 +2568,10 @@ void Launcher::Cards(UiText title, const std::function<std::vector<Card>()> &bui
 	repeatDirection_ = 0;
 	const Restore backdrop(backdrop_, std::function<void()>([&] {
 		Background(PAGE_DIM);
-		PageHeader(title, "Library & storage", StringFromFormat("%d / %zu", selection + 1, cards.size()));
+		PageHeader(title, "Library & storage", cards.empty() ? std::string() : StringFromFormat("%d / %zu", selection + 1, cards.size()));
+		if (cards.empty()) {
+			return;
+		}
 		auto picture = [&](Card &card, SDL_FRect rect, SDL_Color color) {
 			SDL_Texture *image = card.image.empty() ? card.icon.info ? Artwork(card.icon) : nullptr : RemoteImage(card.image);
 			if (image) {
@@ -2978,6 +3019,17 @@ bool Launcher::Frame() {
 	return running_ && result_.action == Action::Unavailable;
 }
 
+static bool OnExternalStorage(const Path &path) {
+	const std::string &text = path.ToString();
+	return text.find(':') != std::string::npos && !startsWith(text, "sdmc:");
+}
+
+// Whether a game's title and icon could be read. Not when its drive or share was gone: those come back.
+static bool WasRead(GameInfo &info) {
+	std::lock_guard<std::mutex> guard(info.lock);
+	return !info.id.empty() && (!(info.hasFlags & GameInfoFlags::ICON) || !info.icon.data.empty());
+}
+
 void Launcher::LoadLibrary() {
 	xmbPath_ = GetVSHBootPath();
 	auto paths = SwitchLibrary::GetGames();
@@ -2994,16 +3046,14 @@ void Launcher::LoadLibrary() {
 		}
 	}
 	std::set<std::string> coverFiles;
-	{
-		std::vector<File::FileInfo> files;
-		File::GetFilesInDir(Path(ART_DIRECTORY), &files);
-		for (const auto &file : files) {
-			coverFiles.insert(file.name);
-		}
+	for (const auto &file : FolderEntries(Path(ART_DIRECTORY))) {
+		coverFiles.insert(file.name);
 	}
+	RetryArtwork();
 	std::unordered_map<std::string, size_t> identities;
 	libraryGeneration_ = SwitchLibrary::Generation();
 	std::string previous = !visible_.empty() && selection_ < (int)visible_.size() ? games_[visible_[selection_]].key : "";
+	const auto known = ini_.GetOrCreateSection("Titles")->ToMap();
 	games_.clear();
 	visible_.clear();
 	for (const Path &path : paths) {
@@ -3047,7 +3097,15 @@ void Launcher::LoadLibrary() {
 		game.title = vshTitle.empty() ? path.GetFilename() : vshTitle;
 		game.vsh = !vshTitle.empty();
 		game.coverArt = coverFiles.count(game.key + ".cover.png") != 0;
-		game.info = g_gameInfoCache->TryGetInfo(path, GameInfoFlags::PARAM_SFO, nullptr, TaskPriority::LOW);
+		if (const auto it = known.find(game.key); it != known.end()) {
+			ReadKnownGame(it->second, &game);
+		}
+		GameInfoFlags ready = GameInfoFlags::EMPTY;
+		game.info = g_gameInfoCache->TryGetInfo(path, GameInfoFlags::PARAM_SFO, &ready, TaskPriority::LOW);
+		if (game.info && (ready & GameInfoFlags::PARAM_SFO) && OnExternalStorage(path) && !WasRead(*game.info)) {
+			g_gameInfoCache->Forget(path);
+			game.info = g_gameInfoCache->TryGetInfo(path, GameInfoFlags::PARAM_SFO, nullptr, TaskPriority::LOW);
+		}
 		ini_.GetOrCreateSection("Aliases")->Get(game.key, &game.title);
 		games_.push_back(std::move(game));
 	}
@@ -3067,6 +3125,7 @@ void Launcher::LoadLibrary() {
 			}
 		}
 	}
+	RefreshMetadata();
 	FilterLibrary();
 	for (size_t i = 0; i < visible_.size(); ++i) {
 		if (games_[visible_[i]].key == previous) {
@@ -3077,7 +3136,7 @@ void Launcher::LoadLibrary() {
 }
 
 bool Launcher::EnsureGameInfo(Entry &entry, bool requireID) {
-	entry.info = g_gameInfoCache->GetInfo(nullptr, entry.path, GameInfoFlags::PARAM_SFO | GameInfoFlags::ICON);
+	entry.info = InfoNow(entry.path, GameInfoFlags::PARAM_SFO | GameInfoFlags::ICON);
 	if (!entry.info->Ready(GameInfoFlags::PARAM_SFO)) {
 		Busy("Reading game information", [&](const auto &) { entry.info->WaitUntilReady(GameInfoFlags::PARAM_SFO); }, false);
 	}
@@ -3122,6 +3181,7 @@ void Launcher::RefreshMetadata() {
 		entry.customConfig = metadata.hasConfig;
 		entry.region = metadata.region;
 		entry.ps1 = metadata.ps1;
+		entry.known = !entry.vsh;
 	}
 	if (changed) {
 		FilterLibrary();
@@ -3503,6 +3563,13 @@ void Launcher::PumpArtwork() {
 			std::min_element(artwork_.begin(), artwork_.end(), [](const auto &a, const auto &b) { return a.second.use < b.second.use; });
 		SDL_DestroyTexture(victim->second.texture);
 		artwork_.erase(victim);
+	}
+}
+
+// Pictures that could not be loaded are asked for again.
+void Launcher::RetryArtwork() {
+	for (auto it = artwork_.begin(); it != artwork_.end();) {
+		it = it->second.texture ? std::next(it) : artwork_.erase(it);
 	}
 }
 
@@ -6187,7 +6254,7 @@ void Launcher::FirmwareSettings() {
 						 ok ? stats.firmwareVersion + "\n" + StringFromFormat(Tr("%d files").data(), stats.written) : error);
 				 if (ok) {
 					 g_BackgroundAudio.SFX().ReloadSamples();
-					 LoadLibrary();
+					 RefreshXmb();
 				 }
 				 scan();
 			 }},
@@ -6222,7 +6289,7 @@ void Launcher::FirmwareSettings() {
 					 Message("Could not uninstall firmware", error);
 				 } else {
 					 g_BackgroundAudio.SFX().ReloadSamples();
-					 LoadLibrary();
+					 RefreshXmb();
 				 }
 				 scan();
 			 }},
@@ -6588,6 +6655,7 @@ int Launcher::ArtworkPicker(const std::vector<SteamGridDBArtwork> &artwork, bool
 	const SDL_FRect preview = background ? SDL_FRect{MARGIN + 20, TOP + 20, 640, 360} : SDL_FRect{MARGIN + 20, TOP + 20, 260, 390};
 	const float panelX = preview.x + preview.w + 38, listX = panelX + 14, listWidth = WIDTH - MARGIN - 14 - listX;
 	const auto iconRect = [](int cell) { return SDL_FRect{MARGIN + 34.f + cell % columns * 226, TOP + 24.f + cell / columns * 248, 190, 190}; };
+	RetryArtwork();
 	while (Frame()) {
 		SDL_Event event{};
 		while (Poll(&event)) {
@@ -8133,7 +8201,7 @@ bool Launcher::PickShortcutIcon(Entry &entry, std::string *path) {
 		*path = std::move(selected);
 		return true;
 	};
-	auto info = g_gameInfoCache->GetInfo(nullptr, entry.path, GameInfoFlags::ICON);
+	auto info = InfoNow(entry.path, GameInfoFlags::ICON);
 	const Path embedded = GetSysDirectory(DIRECTORY_APP_CACHE) / (entry.key + ".shortcut-icon.png");
 	const std::string cover = std::string(ART_DIRECTORY) + "/" + entry.key + ".cover.png";
 	Busy(
@@ -8259,7 +8327,7 @@ void Launcher::CreateShortcut(Entry &entry) {
 				std::vector<uint8_t> icon;
 				std::string error;
 				bool ok = false;
-				auto info = g_gameInfoCache->GetInfo(nullptr, entry.path, GameInfoFlags::ICON);
+				auto info = InfoNow(entry.path, GameInfoFlags::ICON);
 				Busy(
 					"Installing HOME shortcut",
 					[&](const auto &cancel) {
