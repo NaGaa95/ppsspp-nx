@@ -14,14 +14,11 @@
 
 #include <algorithm>
 #include <limits>
+#include <memory>
 #include <unordered_set>
 
 #include "Common/Data/Format/JSONReader.h"
 #include "Common/Render/ManagedTexture.h"
-
-#ifndef PPSSPP_SWITCH_RELEASE_VERSION
-#define PPSSPP_SWITCH_RELEASE_VERSION "1.2.2"
-#endif
 
 namespace {
 
@@ -50,10 +47,18 @@ int TransferProgress(void *userdata, curl_off_t, curl_off_t, curl_off_t, curl_of
 	return cancel && cancel->load(std::memory_order_relaxed) ? 1 : 0;
 }
 
+// A handle keeps its connection to the server: each new one costs a TLS handshake.
+CURL *ThreadCurl() {
+	static thread_local std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
+	if (curl)
+		curl_easy_reset(curl.get());
+	return curl.get();
+}
+
 SteamGridDBResult Request(const std::string &url, const std::string &apiKey, const std::atomic<bool> *cancel, std::string *response) {
 	if (cancel && cancel->load(std::memory_order_relaxed))
 		return SteamGridDBResult::Cancelled;
-	CURL *curl = curl_easy_init();
+	CURL *curl = ThreadCurl();
 	if (!curl)
 		return SteamGridDBResult::NetworkError;
 	DownloadBuffer buffer{{}, cancel};
@@ -89,7 +94,6 @@ SteamGridDBResult Request(const std::string &url, const std::string &apiKey, con
 	long responseCode = 0;
 	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &responseCode);
 	curl_slist_free_all(headers);
-	curl_easy_cleanup(curl);
 	if (cancel && cancel->load(std::memory_order_relaxed))
 		return SteamGridDBResult::Cancelled;
 	if (curlResult != CURLE_OK)

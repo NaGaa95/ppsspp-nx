@@ -40,6 +40,7 @@ public:
 	SwitchUpdateTask();
 	~SwitchUpdateTask();
 	SwitchUpdateSnapshot Snapshot();
+	SwitchUpdateState State();
 	void StartCheck();
 	void StartDownload();
 	void Cancel();

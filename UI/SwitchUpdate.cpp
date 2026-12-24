@@ -28,21 +28,17 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
-#include "Common/Log.h"
 #include "Common/StringUtils.h"
 #include "Common/Thread/ThreadUtil.h"
+#include "Common/TimeUtil.h"
 #include "UI/SwitchUpdate.h"
-
-#ifndef PPSSPP_SWITCH_RELEASE_VERSION
-#define PPSSPP_SWITCH_RELEASE_VERSION "1.2.2"
-#endif
 
 namespace {
 
 constexpr char LATEST_RELEASE_URL[] = "https://api.github.com/repos/NaGaa95/ppsspp-nx/releases/latest";
 constexpr size_t MAX_RELEASE_RESPONSE = 2 * 1024 * 1024;
-constexpr uint64_t MINIMUM_NRO_SIZE = 1024 * 1024;
-constexpr uint64_t MAXIMUM_NRO_SIZE = 512ULL * 1024 * 1024;
+// Attempts in a row that bring nothing, before a download that keeps being cut off is given up
+constexpr int MAXIMUM_ATTEMPTS = 8;
 
 std::string executablePath_;
 bool installPending_ = false;
@@ -89,14 +85,11 @@ size_t MemoryWrite(void *pointer, size_t size, size_t count, void *userdata) {
 	return bytes;
 }
 
-int TransferProgress(void *userdata, curl_off_t, curl_off_t current, curl_off_t, curl_off_t) {
-	auto *data = (std::pair<std::atomic<bool> *, std::atomic<uint64_t> *> *)userdata;
-	if (current >= 0 && data->second)
-		data->second->store((uint64_t)current, std::memory_order_relaxed);
-	return data->first->load(std::memory_order_relaxed) ? 1 : 0;
+int TransferProgress(void *cancel, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+	return ((std::atomic<bool> *)cancel)->load(std::memory_order_relaxed) ? 1 : 0;
 }
 
-void SetCommonCurlOptions(CURL *curl, std::pair<std::atomic<bool> *, std::atomic<uint64_t> *> *progress) {
+void SetCommonCurlOptions(CURL *curl, std::atomic<bool> *cancel) {
 	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 12L);
@@ -108,7 +101,7 @@ void SetCommonCurlOptions(CURL *curl, std::pair<std::atomic<bool> *, std::atomic
 	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
 	curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 	curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, TransferProgress);
-	curl_easy_setopt(curl, CURLOPT_XFERINFODATA, progress);
+	curl_easy_setopt(curl, CURLOPT_XFERINFODATA, cancel);
 #if LIBCURL_VERSION_NUM >= 0x075500
 	curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
 	curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
@@ -125,7 +118,6 @@ bool FetchLatestRelease(std::atomic<bool> *cancel, ReleaseInfo *release, std::st
 		return false;
 	}
 	MemoryDownload download{{}, MAX_RELEASE_RESPONSE, cancel};
-	std::pair<std::atomic<bool> *, std::atomic<uint64_t> *> progress{cancel, nullptr};
 	char curlError[CURL_ERROR_SIZE]{};
 	curl_slist *headers = nullptr;
 	headers = curl_slist_append(headers, "Accept: application/vnd.github+json");
@@ -138,7 +130,7 @@ bool FetchLatestRelease(std::atomic<bool> *cancel, ReleaseInfo *release, std::st
 	curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)MAX_RELEASE_RESPONSE);
 	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
 	curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curlError);
-	SetCommonCurlOptions(curl, &progress);
+	SetCommonCurlOptions(curl, cancel);
 	CURLcode result = curl_easy_perform(curl);
 	long responseCode = 0;
 	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &responseCode);
@@ -246,6 +238,12 @@ struct FileDownload {
 	bool writeFailed = false;
 	std::atomic<bool> *cancel = nullptr;
 	std::atomic<uint64_t> *downloaded = nullptr;
+
+	void Restart() {
+		std::fseek(file, 0, SEEK_SET);
+		sha256ContextCreate(&hash);
+		written = 0;
+	}
 };
 
 size_t FileWrite(void *pointer, size_t size, size_t count, void *userdata) {
@@ -262,6 +260,57 @@ size_t FileWrite(void *pointer, size_t size, size_t count, void *userdata) {
 	download.written += bytes;
 	download.downloaded->store(download.written, std::memory_order_relaxed);
 	return bytes;
+}
+
+enum class Attempt {
+	COMPLETE,
+	INTERRUPTED,  // worth another one
+	FAILED,
+};
+
+// One attempt to get the rest of the file.
+Attempt FetchRest(const ReleaseInfo &release, FileDownload &download, std::string *error) {
+	CURL *curl = curl_easy_init();
+	if (!curl) {
+		*error = "Could not initialize the update download.";
+		return Attempt::FAILED;
+	}
+	char curlError[CURL_ERROR_SIZE]{};
+	curl_easy_setopt(curl, CURLOPT_URL, release.assetUrl.c_str());
+	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, FileWrite);
+	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &download);
+	curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)release.assetSize);
+	curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE, (curl_off_t)download.written);
+	curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+	curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curlError);
+	SetCommonCurlOptions(curl, download.cancel);
+	const CURLcode result = curl_easy_perform(curl);
+	long responseCode = 0;
+	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &responseCode);
+	curl_easy_cleanup(curl);
+
+	if (result == CURLE_OK && !download.writeFailed && download.written == release.assetSize)
+		return Attempt::COMPLETE;
+	*error = curlError[0] ? curlError : "The update download failed.";
+	if (download.writeFailed || download.cancel->load(std::memory_order_relaxed))
+		return Attempt::FAILED;
+	if (result == CURLE_RANGE_ERROR || responseCode == 416) {
+		// (the server only gives the whole file)
+		download.Restart();
+		return Attempt::INTERRUPTED;
+	}
+	const bool refused = result == CURLE_HTTP_RETURNED_ERROR && responseCode < 500 && responseCode != 408 && responseCode != 429;
+	return refused || result == CURLE_PEER_FAILED_VERIFICATION ? Attempt::FAILED : Attempt::INTERRUPTED;
+}
+
+// False when it was cancelled.
+bool WaitBeforeRetry(const std::atomic<bool> &cancel, int seconds) {
+	for (int tenths = seconds * 10; tenths > 0; --tenths) {
+		if (cancel.load(std::memory_order_relaxed))
+			return false;
+		sleep_ms(100, "update-retry");
+	}
+	return true;
 }
 
 bool HasDownloadSpace(const std::string &path, uint64_t size) {
@@ -290,32 +339,22 @@ bool DownloadRelease(const ReleaseInfo &release, const std::string &executablePa
 		*error = "Could not create the update file on the SD card.";
 		return false;
 	}
+	// (curl hands over 16 KiB at a time)
+	std::setvbuf(file, nullptr, _IOFBF, 1024 * 1024);
 	FileDownload download{};
 	download.file = file;
 	download.maximum = release.assetSize;
 	download.cancel = cancel;
 	download.downloaded = downloaded;
 	sha256ContextCreate(&download.hash);
-	CURL *curl = curl_easy_init();
-	if (!curl) {
-		std::fclose(file);
-		std::remove(temporary.c_str());
-		*error = "Could not initialize the update download.";
-		return false;
+	Attempt attempt = Attempt::INTERRUPTED;
+	for (int inVain = 0; attempt == Attempt::INTERRUPTED;) {
+		const uint64_t before = download.written;
+		attempt = FetchRest(release, download, error);
+		inVain = download.written > before ? 1 : inVain + 1;
+		if (attempt == Attempt::INTERRUPTED && (inVain >= MAXIMUM_ATTEMPTS || !WaitBeforeRetry(*cancel, inVain)))
+			break;
 	}
-	std::pair<std::atomic<bool> *, std::atomic<uint64_t> *> progress{cancel, downloaded};
-	char curlError[CURL_ERROR_SIZE]{};
-	curl_easy_setopt(curl, CURLOPT_URL, release.assetUrl.c_str());
-	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, FileWrite);
-	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &download);
-	curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)release.assetSize);
-	curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
-	curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curlError);
-	SetCommonCurlOptions(curl, &progress);
-	CURLcode result = curl_easy_perform(curl);
-	long responseCode = 0;
-	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &responseCode);
-	curl_easy_cleanup(curl);
 	bool fileOK = !download.writeFailed;
 	if (std::fflush(file) != 0 || fsync(fileno(file)) != 0)
 		fileOK = false;
@@ -327,9 +366,10 @@ bool DownloadRelease(const ReleaseInfo &release, const std::string &executablePa
 		*error = "Update download cancelled.";
 		return false;
 	}
-	if (result != CURLE_OK || responseCode < 200 || responseCode >= 300 || !fileOK) {
+	if (attempt != Attempt::COMPLETE || !fileOK) {
 		std::remove(temporary.c_str());
-		*error = curlError[0] ? curlError : "The update download failed.";
+		if (!fileOK)
+			*error = "The update could not be written to the SD card.";
 		return false;
 	}
 	std::array<u8, SHA256_HASH_SIZE> actualHash{};
@@ -543,6 +583,10 @@ struct SwitchUpdateTask::Impl {
 SwitchUpdateTask::SwitchUpdateTask() : impl_(new Impl()) {}
 SwitchUpdateTask::~SwitchUpdateTask() = default;
 SwitchUpdateSnapshot SwitchUpdateTask::Snapshot() { return impl_->Snapshot(); }
+SwitchUpdateState SwitchUpdateTask::State() {
+	std::scoped_lock lock(impl_->mutex);
+	return impl_->state;
+}
 void SwitchUpdateTask::StartCheck() { impl_->StartCheck(); }
 void SwitchUpdateTask::StartDownload() { impl_->StartDownload(); }
 void SwitchUpdateTask::Cancel() { impl_->cancel.store(true, std::memory_order_relaxed); }

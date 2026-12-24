@@ -936,6 +936,7 @@ private:
 	bool updateAtBoot_ = true;
 	int startPage_ = 0;
 	bool updateAvailable_ = false;
+	bool busy_ = false, awake_ = false;
 	bool showRegions_ = true;
 	std::array<SDL_FRect, TAB_COUNT> tabRects_{};
 	// The buttons on the last card drawn.
@@ -1954,6 +1955,7 @@ void Launcher::LaunchFile(const Path &path) {
 
 Launcher::~Launcher() {
 	SwitchLibrary::Stop();
+	appletSetMediaPlaybackState(false);
 #if defined(__SWITCH2__)
 	joyConMouse_.Stop();
 #endif
@@ -3054,8 +3056,14 @@ bool Launcher::Frame() {
 		metadataAt_ = SDL_GetTicks() + 500;
 		RefreshMetadata();
 	}
-	if (updateTask_) {
-		updateAvailable_ = updateTask_->Snapshot().state == SwitchUpdateState::UpdateAvailable;
+	const SwitchUpdateState update = updateTask_ ? updateTask_->State() : SwitchUpdateState::UpToDate;
+	updateAvailable_ = update == SwitchUpdateState::UpdateAvailable;
+	// In the middle of these the console does not go to sleep, which would cut off the network and USB drives.
+	const bool working =
+		busy_ || update == SwitchUpdateState::Downloading || g_GameManager.GetState() != GameManagerState::IDLE || GamePacker::IsBusy();
+	if (working != awake_) {
+		awake_ = working;
+		appletSetMediaPlaybackState(awake_);
 	}
 	return running_ && result_.action == Action::Unavailable;
 }
@@ -4703,6 +4711,7 @@ void Launcher::Status(std::string_view title, std::string_view detail, float pro
 
 bool Launcher::Busy(UiText rawtitle, const std::function<void(const std::atomic<bool> &)> &work, bool cancelable) {
 	const std::string title((std::string_view)rawtitle);
+	const Restore busy(busy_, true);
 	transferred_ = 0;
 	operationProgress_ = -1.f;
 	{
@@ -5211,8 +5220,9 @@ void Launcher::Updates() {
 			break;
 		}
 		backdrop_();
-		Footer(snapshot.state == SwitchUpdateState::UpdateAvailable ? "A  Download        X  Release notes        B  Back"
-																	: "A  Check for updates        X  Release notes        B  Back");
+		Footer(snapshot.state == SwitchUpdateState::Downloading		? "X  Release notes        B  Cancel"
+			   : snapshot.state == SwitchUpdateState::UpdateAvailable ? "A  Download        X  Release notes        B  Back"
+																	  : "A  Check for updates        X  Release notes        B  Back");
 		Present();
 	}
 }
@@ -7404,51 +7414,53 @@ void Launcher::BatchCovers() {
 	if (!Ask("Download missing covers?", "Search SteamGridDB for every game without a custom cover")) {
 		return;
 	}
-	int downloaded = 0, failed = 0;
+	int failed = 0;
+	SteamGridDBResult stopped = SteamGridDBResult::OK;
 	std::vector<std::pair<std::string, std::string>> requests;
+	std::set<std::string> downloaded;
 	for (const Entry &entry : games_) {
-		requests.emplace_back(entry.key, entry.title);
+		if (!entry.coverArt && !entry.vsh) {
+			requests.emplace_back(entry.key, entry.title);
+		}
 	}
 	Busy("Downloading covers", [&](const auto &cancel) {
-		for (const auto &[key, title] : requests) {
-			if (cancel) {
-				break;
-			}
-			const Path target(std::string(ART_DIRECTORY) + "/" + key + ".cover.png");
-			if (File::Exists(target)) {
-				continue;
-			}
+		for (size_t i = 0; i < requests.size() && !cancel && stopped == SteamGridDBResult::OK; ++i) {
+			const auto &[key, title] = requests[i];
+			operationProgress_ = (float)i / requests.size();
 			{
 				std::lock_guard<std::mutex> lock(progressMutex_);
-				progress_ = title;
+				progress_ = StringFromFormat("%zu / %zu  %s", i + 1, requests.size(), title.c_str());
 			}
 			std::vector<SteamGridDBGame> matches;
 			std::vector<SteamGridDBArtwork> covers;
 			std::vector<uint8_t> data;
-			bool ok =
-				SteamGridDB_Search(g_Config.sSteamGridDBAPIKey, title, &matches, &cancel) == SteamGridDBResult::OK && !matches.empty();
-			if (ok) {
-				ok = SteamGridDB_GetArtwork(g_Config.sSteamGridDBAPIKey, matches[0].id, false, &covers, &cancel) == SteamGridDBResult::OK &&
-					 !covers.empty();
+			SteamGridDBResult result = SteamGridDB_Search(g_Config.sSteamGridDBAPIKey, title, &matches, &cancel);
+			if (result == SteamGridDBResult::OK) {
+				result = SteamGridDB_GetArtwork(g_Config.sSteamGridDBAPIKey, matches[0].id, false, &covers, &cancel);
 			}
-			if (ok) {
-				ok = SteamGridDB_DownloadImage(covers[0].url, &data, &cancel) == SteamGridDBResult::OK;
+			if (result == SteamGridDBResult::OK) {
+				result = SteamGridDB_DownloadImage(covers[0].url, &data, &cancel);
 			}
-			if (ok) {
-				const Path temporary(target.ToString() + ".tmp");
-				ok = File::WriteDataToFile(false, data.data(), data.size(), temporary) && File::Rename(temporary, target);
-			}
-			if (ok) {
-				++downloaded;
-			} else {
+			const Path target(std::string(ART_DIRECTORY) + "/" + key + ".cover.png");
+			if (result == SteamGridDBResult::OK && ReplaceFile(target, std::string_view((const char *)data.data(), data.size()))) {
+				downloaded.insert(key);
+			} else if (result == SteamGridDBResult::Unauthorized || result == SteamGridDBResult::NetworkError) {
+				// The others would fail as well
+				stopped = result;
+			} else if (result != SteamGridDBResult::Cancelled) {
 				++failed;
 			}
 		}
 	});
 	for (Entry &entry : games_) {
-		InvalidateArtwork(entry);
+		if (downloaded.count(entry.key)) {
+			InvalidateArtwork(entry);
+		}
 	}
-	Message("Cover download finished", StringFromFormat(Tr("Downloaded: %d\nNot found or failed: %d").data(), downloaded, failed));
+	if (stopped != SteamGridDBResult::OK) {
+		Message("SteamGridDB", SteamGridDB_ResultMessage(stopped));
+	}
+	Message("Cover download finished", StringFromFormat(Tr("Downloaded: %d\nNot found or failed: %d").data(), (int)downloaded.size(), failed));
 }
 
 void Launcher::CaptureBinding(int key, bool replace, int index) {
@@ -8554,6 +8566,7 @@ Result Launcher::Run() {
 				settingsFocus_ = false;
 				if (view_ == VIEW_STORE) {
 					RefreshProducts();
+					RetryArtwork();
 				}
 				FilterLibrary();
 			};
