@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds PPSSPP for the Nintendo Switch 2 (kaiHEN homebrew): dist/PPSSPP-NX2.nro.
 #
-#   SWITCH2_MESA_SDK=<mesa-26.3.1-switch2-horizon-sdk.zip> bash scripts/build-switch2.sh [clean]
+#   bash scripts/build-switch2.sh [clean]
 #
-# Needs ounce-devkit in $DEVKITPRO (https://github.com/ouncebrew/ounce-devkit) and Mesa 26.3.1's Switch 2 SDK
-# (SWITCH2_MESA_SDK, or SWITCH2_MESA_PREFIX for an extracted prefix; default: the mesa-nx checkout next to this one).
+# Needs ounce-devkit in $DEVKITPRO (https://github.com/ouncebrew/ounce-devkit) and Mesa's Switch 2 SDK
+# (SWITCH2_MESA_SDK, or SWITCH2_MESA_PREFIX for an extracted prefix; default: the newest one in ../mesa-nx/dist).
 # SDL3 (with SDL/switch2.patch) and FFmpeg are rebuilt for the Cortex-A78C in build-switch2-deps.
 
 set -euo pipefail
@@ -28,9 +28,6 @@ SDL_RECIPE_VERSION="switch2-1"
 FFMPEG_REPOSITORY="https://github.com/hrydgard/ppsspp-ffmpeg.git"
 FFMPEG_REVISION="1e3b4965632f60b1d85360261d1b9dd45444bc71"
 FFMPEG_RECIPE_VERSION="switch2-1"
-MESA_VERSION="26.3.1"
-# mesa-nx's build-switch2.sh (dist/mesa-26.3.1-switch2-horizon-sdk.zip), with uam2rt.
-MESA_SDK_SHA256="8ddb44134226073f3cfd57ca00893229474605bbee2959fd64dd86b7050cc961"
 
 remove_build_dirs() {
 	local target resolved
@@ -69,19 +66,23 @@ SWITCH2_CPU="$(sed -n 's/^SWITCH2_CPU[[:space:]]*:=[[:space:]]*//p' "$DEVKITPRO/
 [[ -n "$SWITCH2_CPU" ]] || { echo "No SWITCH2_CPU in $DEVKITPRO/libounce/switch2_cpu.mk" >&2; exit 1; }
 
 # The Switch 2 Mesa SDK.
-MESA_SDK_DIR="$DEPS_DIR/mesa-$MESA_VERSION-switch2-sdk"
-MESA_PREFIX="${SWITCH2_MESA_PREFIX:-$MESA_SDK_DIR/opt/devkitpro/portlibs/switch2}"
-if [[ -z "${SWITCH2_MESA_PREFIX:-}" ]]; then
-	SWITCH2_MESA_SDK="${SWITCH2_MESA_SDK:-$ROOT_DIR/../mesa-nx/dist/mesa-$MESA_VERSION-switch2-horizon-sdk.zip}"
-	if [[ ! -f "$MESA_SDK_DIR/.ppsspp-sdk-sha256" ]] || [[ "$(<"$MESA_SDK_DIR/.ppsspp-sdk-sha256")" != "$MESA_SDK_SHA256" ]]; then
-		[[ -f "$SWITCH2_MESA_SDK" ]] || { echo "Set SWITCH2_MESA_SDK to mesa-$MESA_VERSION-switch2-horizon-sdk.zip" >&2; exit 1; }
+MESA_PREFIX="${SWITCH2_MESA_PREFIX:-}"
+MESA_SDK_SHA256=""
+if [[ -z "$MESA_PREFIX" ]]; then
+	SWITCH2_MESA_SDK="${SWITCH2_MESA_SDK:-$(printf '%s\n' "$ROOT_DIR"/../mesa-nx/dist/mesa-*-switch2-horizon-sdk.zip | sort -V | tail -n 1)}"
+	SWITCH2_MESA_SDK="$(realpath -e "$SWITCH2_MESA_SDK")"
+	MESA_SDK_SHA256="$(sha256sum "$SWITCH2_MESA_SDK" | cut -d' ' -f1)"
+	MESA_SDK_DIR="$DEPS_DIR/mesa-sdk"
+	if [[ "$(cat "$MESA_SDK_DIR/.sha256" 2>/dev/null)" != "$MESA_SDK_SHA256" ]]; then
 		remove_build_dirs "$MESA_SDK_DIR"
-		"${PYTHON:-python3}" "$ROOT_DIR/scripts/unpack-switch-mesa.py" "$SWITCH2_MESA_SDK" "$MESA_SDK_DIR" "$MESA_SDK_SHA256" \
-			"mesa-$MESA_VERSION-switch2-horizon-sdk.zip"
+		mkdir -p "$MESA_SDK_DIR"
+		(cd "$MESA_SDK_DIR" && cmake -E tar xf "$SWITCH2_MESA_SDK" --touch)
+		echo "$MESA_SDK_SHA256" > "$MESA_SDK_DIR/.sha256"
 	fi
+	MESA_PREFIX="$MESA_SDK_DIR/opt/devkitpro/portlibs/switch2"
 fi
 [[ -f "$MESA_PREFIX/lib/cmake/Vulkan/VulkanConfig.cmake" ]] || { echo "No Switch 2 Mesa SDK in $MESA_PREFIX" >&2; exit 1; }
-grep -Fq "Vulkan_VERSION \"$MESA_VERSION\"" "$MESA_PREFIX/lib/cmake/Vulkan/VulkanConfig.cmake" || { echo "Mesa SDK $MESA_VERSION is required" >&2; exit 1; }
+MESA_VERSION="$(sed -n 's/^Version: *//p' "$MESA_PREFIX/lib/pkgconfig/vulkan.pc")"
 grep -Fq "Switch 2" "$MESA_PREFIX/lib/cmake/Vulkan/VulkanConfig.cmake" || { echo "$MESA_PREFIX is not the Switch 2 Mesa SDK" >&2; exit 1; }
 [[ -f "$MESA_PREFIX/lib/cmake/uam2rt/uam2rtConfig.cmake" ]] || { echo "No uam2rt in $MESA_PREFIX" >&2; exit 1; }
 

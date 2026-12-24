@@ -21,8 +21,6 @@ SDL_RECIPE_VERSION="3"
 FFMPEG_REPOSITORY="https://github.com/hrydgard/ppsspp-ffmpeg.git"
 FFMPEG_REVISION="1e3b4965632f60b1d85360261d1b9dd45444bc71"
 FFMPEG_RECIPE_VERSION="9"
-MESA_VERSION="26.3.1"
-MESA_SDK_SHA256="4d33714708da929d3142fa105f3cbe5e077c3556af37b9d1edf0e2b4ad19f03c"
 
 # Every recursive removal is restricted to generated directories under this checkout.
 remove_build_dirs() {
@@ -53,12 +51,21 @@ export LC_ALL=C
 export TZ=UTC
 export ZERO_AR_DATE=1
 
-MESA_SDK_DIR="$DEPS_DIR/mesa-$MESA_VERSION-sdk"
-MESA_PREFIX="${SWITCH_MESA_PREFIX:-$MESA_SDK_DIR/opt/devkitpro/portlibs/switch}"
-if [[ -n "${SWITCH_MESA_SDK:-}" ]]; then
-	if [[ ! -f "$MESA_SDK_DIR/.ppsspp-sdk-sha256" ]] || [[ "$(<"$MESA_SDK_DIR/.ppsspp-sdk-sha256")" != "$MESA_SDK_SHA256" ]]; then
-		"${PYTHON:-python3}" "$ROOT_DIR/scripts/unpack-switch-mesa.py" "$SWITCH_MESA_SDK" "$MESA_SDK_DIR"
+# mesa-nx's newest SDK, unless SWITCH_MESA_PREFIX names an extracted one
+MESA_PREFIX="${SWITCH_MESA_PREFIX:-}"
+MESA_SDK_SHA256=""
+if [[ -z "$MESA_PREFIX" ]]; then
+	SWITCH_MESA_SDK="${SWITCH_MESA_SDK:-$(printf '%s\n' "$ROOT_DIR"/../mesa-nx/dist/mesa-*-switch-unified-horizon-sdk.zip | sort -V | tail -n 1)}"
+	SWITCH_MESA_SDK="$(realpath -e "$SWITCH_MESA_SDK")"
+	MESA_SDK_SHA256="$(sha256sum "$SWITCH_MESA_SDK" | cut -d' ' -f1)"
+	MESA_SDK_DIR="$DEPS_DIR/mesa-sdk"
+	if [[ "$(cat "$MESA_SDK_DIR/.sha256" 2>/dev/null)" != "$MESA_SDK_SHA256" ]]; then
+		remove_build_dirs "$MESA_SDK_DIR"
+		mkdir -p "$MESA_SDK_DIR"
+		(cd "$MESA_SDK_DIR" && cmake -E tar xf "$SWITCH_MESA_SDK" --touch)
+		echo "$MESA_SDK_SHA256" > "$MESA_SDK_DIR/.sha256"
 	fi
+	MESA_PREFIX="$MESA_SDK_DIR/opt/devkitpro/portlibs/switch"
 fi
 # MSYS2 can have several Python installations; select one with the host Mako module.
 UAM_HOST_PYTHON=""
@@ -87,8 +94,8 @@ for tool in cmake git make ninja sha256sum tar bison flex realpath aarch64-none-
 done
 
 [[ -f "$DEVKITPRO/cmake/Switch.cmake" ]] || { echo "Missing devkitPro Switch toolchain" >&2; exit 1; }
-[[ -f "$MESA_PREFIX/lib/cmake/Vulkan/VulkanConfig.cmake" ]] || { echo "Set SWITCH_MESA_SDK to mesa-$MESA_VERSION-switch-unified-horizon-sdk.zip, or SWITCH_MESA_PREFIX to its extracted portlibs/switch directory" >&2; exit 1; }
-grep -Fq "Vulkan_VERSION \"$MESA_VERSION\"" "$MESA_PREFIX/lib/cmake/Vulkan/VulkanConfig.cmake" || { echo "Mesa SDK $MESA_VERSION is required" >&2; exit 1; }
+[[ -f "$MESA_PREFIX/lib/cmake/Vulkan/VulkanConfig.cmake" ]] || { echo "No Mesa SDK in $MESA_PREFIX" >&2; exit 1; }
+MESA_VERSION="$(sed -n 's/^Version: *//p' "$MESA_PREFIX/lib/pkgconfig/vulkan.pc")"
 
 mkdir -p "$DEPS_DIR" "$DIST_DIR"
 
