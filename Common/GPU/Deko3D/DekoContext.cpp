@@ -65,12 +65,12 @@ constexpr uint32_t QUEUE_COMMAND_SIZE = 1024 * 1024;
 constexpr uint32_t TEXTURE_SLAB_SIZE = 2 * 1024 * 1024;
 constexpr uint32_t SHADER_SLAB_SIZE = 1024 * 1024;
 
-// The barrier after a copy, before the GPU reads its result. On the Switch 2's Ampere, copies run on the copy engine
-// alongside graphics, which only DkBarrier_Full waits for.
+// The barriers before a copy of what the GPU rendered, and after a copy, before the GPU reads its result. On the Switch
+// 2's Ampere, copies run on the copy engine alongside graphics, which only DkBarrier_Full waits for.
 #if defined(__SWITCH2__)
-constexpr DkBarrier AFTER_COPY_BARRIER = DkBarrier_Full;
+constexpr DkBarrier BEFORE_COPY_BARRIER = DkBarrier_Full, AFTER_COPY_BARRIER = DkBarrier_Full;
 #else
-constexpr DkBarrier AFTER_COPY_BARRIER = DkBarrier_None;
+constexpr DkBarrier BEFORE_COPY_BARRIER = DkBarrier_Primitives, AFTER_COPY_BARRIER = DkBarrier_None;
 #endif
 
 // deko3d's default callback exits the app on any error. Log it instead, and let the caller handle the failure.
@@ -2234,7 +2234,7 @@ bool Context::ReadTexture(Texture *texture, int level, void *pixels, int stride)
 	view.mipLevelCount = 1;
 	DkCopyBuf buffer{memory.getGpuAddr(), 0, 0};
 	DkImageRect region{0, 0, 0, (uint32_t)w, (uint32_t)h, 1};
-	Barrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
+	Barrier(BEFORE_COPY_BARRIER, DkInvalidateFlags_Image);
 	Commands().copyImageToBuffer(view, region, buffer);
 	Submit(true);
 	armDCacheFlush(memory.getCpuAddr(), w * h * bpp);
@@ -2573,7 +2573,7 @@ void Context::CopyFramebufferImage(Framebuffer *src, int level, int x, int y, in
 		b.mipLevelCount = 1;
 		DkImageRect from{(uint32_t)x, (uint32_t)y, (uint32_t)z, (uint32_t)width, (uint32_t)height, 1};
 		DkImageRect to{(uint32_t)dx, (uint32_t)dy, (uint32_t)dz, (uint32_t)width, (uint32_t)height, 1};
-		Barrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
+		Barrier(BEFORE_COPY_BARRIER, DkInvalidateFlags_Image);
 		if (plane && zPlane != sPlane) {
 			// The copy engine transfers packed Z24S8. Keep the unrequested plane intact.
 			// Ordinary depth blits use FramebufferManagerCommon's shader path instead.
@@ -2668,7 +2668,7 @@ bool Context::CopyFramebufferToMemory(Framebuffer *src, Aspect aspect, int x, in
 	}
 	DkCopyBuf buffer{readback.getGpuAddr(), 0, 0};
 	DkImageRect region{(uint32_t)x, (uint32_t)y, 0, (uint32_t)w, (uint32_t)h, 1};
-	Barrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
+	Barrier(BEFORE_COPY_BARRIER, DkInvalidateFlags_Image);
 	Commands().copyImageToBuffer(source->view, region, buffer);
 	Submit(true);
 	armDCacheFlush(readback.getCpuAddr(), w * h * 4);
