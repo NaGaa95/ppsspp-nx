@@ -263,6 +263,11 @@ static std::string SwitchNormalizeNroPath(std::string path) {
 	return {};
 }
 
+static void RestartForDisplay() {
+	g_restartParams = g_switchBootParams;
+	g_RestartRequested = true;
+}
+
 static void CheckSwitchOperationMode() {
 #if defined(__SWITCH2__)
 	// Vulkan and GL pacing (drako3d paces in Present): a swap interval Mesa sets withdraws the 120 Hz request.
@@ -273,8 +278,10 @@ static void CheckSwitchOperationMode() {
 	AppletOperationMode operationMode = appletGetOperationMode();
 	if (operationMode != g_switchOperationMode) {
 		g_switchOperationMode = operationMode;
-		g_restartParams = g_switchBootParams;
-		g_RestartRequested = true;
+		// (Deko3D goes on: FollowSwitchDisplay)
+		if (GetGPUBackend() != GPUBackend::DEKO3D) {
+			RestartForDisplay();
+		}
 	}
 }
 
@@ -1057,6 +1064,28 @@ static void UpdateScreenDPI(SDL_Window *window) {
 	}
 	g_DesktopDPI = scale;
 }
+
+#if PPSSPP_PLATFORM(SWITCH)
+// With Deko3D, after each frame: goes on in the size of the console's screen or the TV's.
+static void FollowSwitchDisplay(const Deko3DGraphicsContext *graphicsContext) {
+	u32 width = 0, height = 0;
+#if defined(__SWITCH2__)
+	nx2DisplaySize(&width, &height);
+#else
+	SwitchOutputSize(appletGetOperationMode(), &width, &height);
+#endif
+	if ((int)width != g_display.pixel_xres || (int)height != g_display.pixel_yres) {
+		g_DesktopWidth = width;
+		g_DesktopHeight = height;
+		// The next frame starts with the new size (Deko3DGraphicsContext::Resize).
+		Native_UpdateScreenScale(width, height, UIScaleFactorToMultiplier(g_Config.iUIScaleFactor));
+		// (the automatic rendering resolution goes by it)
+		System_PostUIMessage(UIMessage::GPU_RENDER_RESIZED);
+	} else if (!graphicsContext->HasSwapchain()) {
+		RestartForDisplay();
+	}
+}
+#endif
 
 // Simple implementations of System functions
 
@@ -1975,6 +2004,13 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
 	if (inputPixelDensity <= 0.0f) {
 		inputPixelDensity = 1.0f;
 	}
+#if PPSSPP_PLATFORM(SWITCH)
+	// SDL's window keeps the size it was made with when the console is docked or undocked.
+	int windowWidth = 0;
+	if (SDL_GetWindowSize(window, &windowWidth, nullptr) && windowWidth > 0) {
+		inputPixelDensity = (float)g_display.pixel_xres / (float)windowWidth;
+	}
+#endif
 	switch (event.type) {
 	case SDL_EVENT_QUIT:
 		g_QuitRequested = 1;
@@ -3178,6 +3214,11 @@ int main(int argc, char *argv[]) {
 		std::thread emuThread = std::thread([&] {
 			RunMainLoop(graphicsContext, new NativeApplication(), [&](GraphicsContext *graphicsContext) {
 				NativeFrame(graphicsContext);
+#if PPSSPP_PLATFORM(SWITCH)
+				if (GetGPUBackend() == GPUBackend::DEKO3D) {
+					FollowSwitchDisplay(static_cast<Deko3DGraphicsContext *>(graphicsContext));
+				}
+#endif
 				bool keepRunning = !(g_QuitRequested || g_RestartRequested);
 				if (!keepRunning) {
 					INFO_LOG(Log::System, "EmuThread was requested to exit normally.");

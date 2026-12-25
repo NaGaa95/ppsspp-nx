@@ -40,6 +40,7 @@
 #include "Common/GPU/Vulkan/SwitchLSFG.h"
 #include "Common/GPU/Vulkan/VulkanContext.h"
 #include "Common/Log.h"
+#include "Common/System/Display.h"
 #include "Common/System/Request.h"
 #include "Common/StringUtils.h"
 #include "Common/SwitchSaltyNX.h"
@@ -366,6 +367,7 @@ public:
 	~Context() override;
 	bool Init(void *window, std::string *error);
 	void Resize();
+	bool HasSwapchain() const { return (bool)swapchain_; }
 	void StopThreads() override;
 	void StartThreads() override;
 	void GenerateMips(Texture *texture, int firstLevel);
@@ -1411,7 +1413,9 @@ void Context::Present(PresentMode mode) {
 #if defined(__SWITCH2__)
 		nx2DisplayApply(generatedCount > 0u || mode == PresentMode::FIFO ? 1 : 0);
 #else
-		swapchain_.setSwapInterval(generatedCount > 0u || mode == PresentMode::FIFO ? 1 : 0);
+		if (swapchain_) {
+			swapchain_.setSwapInterval(generatedCount > 0u || mode == PresentMode::FIFO ? 1 : 0);
+		}
 #endif
 #if defined(__SWITCH2__)
 		// (the guest gets the real frame only)
@@ -1447,7 +1451,9 @@ void Context::Present(PresentMode mode) {
 #if defined(__SWITCH2__)
 		nx2DisplayApply(mode == PresentMode::FIFO ? 1 : 0);
 #else
-		swapchain_.setSwapInterval(mode == PresentMode::FIFO ? 1 : 0);
+		if (swapchain_) {
+			swapchain_.setSwapInterval(mode == PresentMode::FIFO ? 1 : 0);
+		}
 #endif
 #if defined(__SWITCH2__)
 		const int guestSlot =
@@ -1475,10 +1481,9 @@ void Context::Present(PresentMode mode) {
 	frameIndex_ = (frameIndex_ + 1) % FRAME_COUNT;
 	++frameCount_;
 #if defined(__SWITCH2__)
-	// Docking, the TV's resolution or frame generation (1440 lines at 120 Hz docked) resized the window.
-	if (nx2DisplayUpdate()) {
-		Resize();
-	}
+	// The window follows docking, the TV's resolution and frame generation (1440 lines at 120 Hz docked) here. Its images
+	// do before the next frame (Resize).
+	nx2DisplayUpdate();
 #endif
 }
 
@@ -1969,7 +1974,8 @@ void Context::BindSamplerStates(int start, int count, SamplerState **states) {
 }
 
 bool Context::Apply() {
-	if (!pipeline_) {
+	// (without a swapchain there may be nothing to render to)
+	if (!pipeline_ || !boundColor_) {
 		return false;
 	}
 	auto cmd = Commands();
@@ -2404,9 +2410,14 @@ bool Context::Swapchain(std::string *error) {
 }
 
 void Context::Resize() {
+#if defined(__SWITCH2__)
+	// (the window follows docking by itself)
 	uint32_t width = 0, height = 0;
-	if (swapchain_ && backbuffers_[0] && R_SUCCEEDED(nwindowGetDimensions((NWindow *)window_, &width, &height)) &&
-		width == (uint32_t)backbuffers_[0]->Width() && height == (uint32_t)backbuffers_[0]->Height()) {
+	nwindowGetDimensions((NWindow *)window_, &width, &height);
+#else
+	const uint32_t width = g_display.pixel_xres, height = g_display.pixel_yres;
+#endif
+	if (swapchain_ && width == (uint32_t)backbuffers_[0]->Width() && height == (uint32_t)backbuffers_[0]->Height()) {
 		return;
 	}
 	StopThreads();
@@ -2424,6 +2435,9 @@ void Context::Resize() {
 	}
 	StartThreads();
 	acquired_ = -1;
+#if !defined(__SWITCH2__)
+	nwindowSetDimensions((NWindow *)window_, width, height);
+#endif
 	std::string error;
 	if (!Swapchain(&error)) {
 		ERROR_LOG(Log::G3D, "%s", error.c_str());
@@ -2841,3 +2855,4 @@ void Deko3DGraphicsContext::Resize() {
 		static_cast<Draw::Context *>(draw_)->Resize();
 	}
 }
+bool Deko3DGraphicsContext::HasSwapchain() const { return static_cast<Draw::Context *>(draw_)->HasSwapchain(); }

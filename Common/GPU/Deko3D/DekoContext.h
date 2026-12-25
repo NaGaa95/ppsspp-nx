@@ -46,6 +46,8 @@ public:
 	void ShutdownSurface() override;
 	void ShutdownAPI() override;
 	void Resize() override;
+	// False when there was no memory for images of the display's new size.
+	bool HasSwapchain() const;
 	Draw::DrawContext *GetDrawContext() override { return draw_; }
 
 private:
