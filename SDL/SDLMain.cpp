@@ -285,6 +285,17 @@ static void CheckSwitchOperationMode() {
 	}
 }
 
+static std::atomic<bool> g_switchExitLocked{false};
+
+// Closed from the HOME Menu, a program ends where it is. With the lock SDL sends a quit, and the console waits up to 15
+// seconds: for the play time, the settings, the shader caches and a save that is being written. A game that is still
+// loading has none of these yet, and compiling its shaders can take longer.
+static void LockSwitchExit() {
+	if (!g_switchExitLocked && PSP_GetBootState() == BootState::Complete) {
+		g_switchExitLocked = R_SUCCEEDED(appletLockExit());
+	}
+}
+
 struct SwitchMotionState {
 	bool active = false;
 	HidNpadIdType npadId = HidNpadIdType_Handheld;
@@ -1209,7 +1220,15 @@ bool System_MakeRequest(SystemRequestType type, int requestId, const std::string
 				swkbdConfigSetGuideText(&kbd, param1.c_str());
 			swkbdConfigSetInitialText(&kbd, param2.c_str());
 
+			// PPSSPP can't end in order while the keyboard is open.
+			const bool exitLocked = g_switchExitLocked;
+			if (exitLocked) {
+				appletUnlockExit();
+			}
 			rc = swkbdShow(&kbd, buf, sizeof(buf));
+			if (exitLocked) {
+				appletLockExit();
+			}
 
 			swkbdClose(&kbd);
 
@@ -3233,6 +3252,7 @@ int main(int argc, char *argv[]) {
 		while (true) {
 #if PPSSPP_PLATFORM(SWITCH)
 			CheckSwitchOperationMode();
+			LockSwitchExit();
 			PollSwitchMotion();
 			const int waitMs = (g_Config.bTiltInputEnabled && g_Config.iTiltInputType != 0) ? 8 : 100;
 #else
@@ -3278,6 +3298,7 @@ int main(int argc, char *argv[]) {
 		while (true) {
 #if PPSSPP_PLATFORM(SWITCH)
 			CheckSwitchOperationMode();
+			LockSwitchExit();
 			PollSwitchMotion();
 #endif
 			// OpenGL mode uses this.
@@ -3347,6 +3368,14 @@ int main(int argc, char *argv[]) {
 #if PPSSPP_PLATFORM(SWITCH)
 	// (global destructors do not run here: the worker would still run when the homebrew loader takes the process back)
 	g_recentFiles.Shutdown();
+	if (g_switchExitLocked) {
+#if defined(__SWITCH2__)
+		nx2ExitReleaseLockLast();
+#else
+		// Everything is saved. A console that closes PPSSPP ends it here, before the wait for the detached threads.
+		appletUnlockExit();
+#endif
+	}
 #endif
 
 #if PPSSPP_PLATFORM(SWITCH)
