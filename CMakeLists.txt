@@ -305,7 +305,8 @@ if(USE_LIBNX AND NOT PPSSPP_SWITCH2)
 	foreach(PPSSPP_LIBUSBHSFS_PATCH
 		"${PPSSPP_LIBUSBHSFS_PATCH_DIR}/0001-add-uasp-transport-hooks.patch"
 		"${PPSSPP_LIBUSBHSFS_PATCH_DIR}/0002-fallback-to-bot-interface.patch"
-		"${PPSSPP_LIBUSBHSFS_PATCH_DIR}/0003-cleanup-after-uasp-reset.patch")
+		"${PPSSPP_LIBUSBHSFS_PATCH_DIR}/0003-cleanup-after-uasp-reset.patch"
+		"${PPSSPP_LIBUSBHSFS_PATCH_DIR}/0004-limit-wait-for-exit-event.patch")
 		execute_process(
 			COMMAND "${GIT_EXECUTABLE}" -c "safe.directory=${libusbhsfs_SOURCE_DIR}"
 				apply --ignore-space-change --check "${PPSSPP_LIBUSBHSFS_PATCH}"
