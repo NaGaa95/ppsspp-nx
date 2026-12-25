@@ -845,13 +845,21 @@ bool Context::EnsureSwapchain() {
 // The readback buffer (CPU cached). Readbacks wait for the GPU, so it is free again once they return.
 dk::MemBlock Context::ReadbackBuffer(uint32_t bytes, dk::UniqueMemBlock &temporary) {
 	constexpr uint32_t flags = DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached;
+	// No line of the memory's last user may be written back over what the GPU copies there.
+	const auto flush = [](dk::MemBlock memory) {
+		if (memory) {
+			memory.flushCpuCache(0, memory.getSize());
+		}
+	};
 	if (bytes > READBACK_KEEP_SIZE) {
 		temporary = AllocateOrReclaim(bytes, flags, "readback");
+		flush(temporary);
 		return temporary;
 	}
 	if (!readback_ || dkMemBlockGetSize(readback_) < bytes) {
 		readback_ = nullptr;
 		readback_ = AllocateOrReclaim(std::max<uint32_t>(Align(bytes, DK_MEMBLOCK_ALIGNMENT), 1024 * 1024), flags, "readback");
+		flush(readback_);
 	}
 	return readback_;
 }
