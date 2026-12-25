@@ -20,7 +20,9 @@ def source(path):
     return (root / path).read_text()
 
 arena = source('Common/MemArenaHorizon.cpp')
-arena = arena[arena.index('static uintptr_t memoryBase'):arena.rindex('#endif')]
+arena = arena[arena.index('static uintptr_t memoryBase'):arena.rindex('#endif', 0, arena.rindex('#endif'))]
+# The fixture has the process handle
+arena = arena[:arena.index('struct ProcessHandleRequest {')] + arena[arena.index('size_t MemArena::roundup('):]
 mapping = source('Core/MemMap.cpp')
 shutdown = mapping[mapping.index('void MemoryMap_Shutdown()'):mapping.index('// Commits the shadow under every view')]
 ignore = mapping[mapping.index('static bool CanIgnoreView('):mapping.index('static bool SkipView(')]

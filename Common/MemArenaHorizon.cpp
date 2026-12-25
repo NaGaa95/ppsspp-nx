@@ -130,6 +130,7 @@ u8 *MemArena::Find4GBBase() {
 
 static uintptr_t memoryBase = 0;
 static uintptr_t memoryCodeBase = 0;
+static void *memoryAllocation = nullptr;
 static uintptr_t memorySrcBase = 0;
 static VirtmemReservation *memoryCodeReservation = nullptr;
 static bool memoryCodeMapped = false;
@@ -137,6 +138,11 @@ static size_t memoryBackingSize = 0;
 
 // The 64-bit Switch build maps the PSP's kernel/uncached mirrors without masking.
 static constexpr size_t PSP_ADDRESS_SPACE_SIZE = 0x100000000ULL;
+
+// The kernel maps a view with 2 MiB pages only where the view and its memory are equally aligned. RAM and VRAM are at
+// multiples of 2 MiB in the PSP's address space, and in the backing 16 KiB (the scratchpad) past one.
+static constexpr size_t LARGE_PAGE_SIZE = 0x200000;
+static constexpr size_t SCRATCHPAD_BACKING_SIZE = 0x4000;
 
 struct ArenaWindow {
 	uintptr_t base = 0;
@@ -253,8 +259,12 @@ bool MemArena::GrabMemSpace(size_t size) {
 	}
 	memoryBackingSize = roundup(size);
 	errno = 0;
-	memorySrcBase = (uintptr_t)memalign(0x1000, memoryBackingSize);
-	return memorySrcBase != 0;
+	memoryAllocation = memalign(LARGE_PAGE_SIZE, memoryBackingSize + LARGE_PAGE_SIZE);
+	if (!memoryAllocation) {
+		return false;
+	}
+	memorySrcBase = (uintptr_t)memoryAllocation + LARGE_PAGE_SIZE - SCRATCHPAD_BACKING_SIZE;
+	return true;
 }
 
 static void DropReservation(VirtmemReservation *&reservation) {
@@ -324,7 +334,8 @@ void MemArena::ReleaseSpace() {
 	}
 	memoryCodeMapped = false;
 
-	free((void *)memorySrcBase);
+	free(memoryAllocation);
+	memoryAllocation = nullptr;
 	memorySrcBase = 0;
 	memoryBackingSize = 0;
 	virtmemLock();

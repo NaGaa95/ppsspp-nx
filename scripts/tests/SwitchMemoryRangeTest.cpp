@@ -18,8 +18,11 @@ using u32 = uint32_t;
 using u64 = uint64_t;
 using s64 = int64_t;
 using Result = uint32_t;
+using Handle = uint32_t;
+constexpr Handle INVALID_HANDLE = 0;
 constexpr int Perm_Rx = 5;
 #define R_FAILED(result) ((result) != 0)
+#define R_SUCCEEDED(result) ((result) == 0)
 #define PPSSPP_PLATFORM_SWITCH 1
 #define PPSSPP_PLATFORM_UWP 0
 #define PPSSPP_PLATFORM_IOS 0
@@ -33,14 +36,17 @@ constexpr int Perm_Rx = 5;
 #define MEMVIEW32_MASK 0x3FFFFFFF
 #define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
 #define INFO_LOG(...) ((void)0)
+#define WARN_LOG(...) ((void)0)
 #define ERROR_LOG(...) ((void)0)
 
+constexpr size_t LARGE_PAGE = 0x200000;
 struct VirtmemReservation { uintptr_t address; size_t size; };
 enum class Failure { None, Allocate, Base, CodeBase, Map, Permissions, View, Unmap, ViewUnmap };
 static Failure failure;
 static size_t allocatedSize;
+static uintptr_t backing;
 static unsigned allocations, frees, codeMaps;
-static unsigned viewAttempts, failViewAt = 1;
+static unsigned failViewAt = 1;
 static bool codeMapped;
 static std::map<uintptr_t, std::tuple<uintptr_t, size_t>> aliases;
 static std::map<uintptr_t, VirtmemReservation *> reservations;
@@ -59,15 +65,16 @@ static bool Available(uintptr_t address, size_t size) {
 	return true;
 }
 static void *FakeAllocate(size_t alignment, size_t size) {
-	assert(alignment == 4096);
+	assert(alignment == LARGE_PAGE && size > LARGE_PAGE);
 	if (failure == Failure::Allocate) { return nullptr; }
 	assert(!allocatedSize);
-	allocatedSize = size;
+	allocatedSize = size - LARGE_PAGE;
 	++allocations;
 	return (void *)0x300000000ULL;
 }
 static void FakeFree(void *address) {
 	if (!address) { return; }
+	assert(address == (void *)0x300000000ULL);
 	assert(!codeMapped && aliases.empty() && allocatedSize);
 	allocatedSize = 0;
 	++frees;
@@ -96,9 +103,11 @@ static void virtmemRemoveReservation(VirtmemReservation *reservation) {
 	assert(reservations.erase(reservation->address) == 1);
 	delete reservation;
 }
-static unsigned envGetOwnProcessHandle() { return 1; }
-static Result svcMapProcessCodeMemory(unsigned, u64, u64, size_t size) {
+static Handle OwnProcessHandle() { return 1; }
+static Result svcMapProcessCodeMemory(unsigned, u64, u64 source, size_t size) {
 	assert(size == allocatedSize && !codeMapped);
+	assert(source >= 0x300000000ULL && source + size <= 0x300000000ULL + allocatedSize + LARGE_PAGE);
+	backing = source;
 	if (failure == Failure::Map) { return 0x1001; }
 	codeMapped = true;
 	++codeMaps;
@@ -116,12 +125,12 @@ static Result svcSetProcessMemoryPermission(unsigned, uintptr_t, size_t size, in
 }
 static Result svcMapProcessMemory(void *target, unsigned, u64 source, size_t size) {
 	assert(codeMapped && source >= 0x400000000ULL && source + size <= 0x400000000ULL + allocatedSize);
-	++viewAttempts;
 	if (!KernelRange((uintptr_t)target, size)) {
 		fprintf(stderr, "Reproduced kernel InvalidMemoryRange 0xDC01 at dst=%p\n", target);
 		return 0xDC01;
 	}
-	if (failure == Failure::View && viewAttempts == failViewAt) { return 0x1004; }
+	// In every attempt: setup goes on with another base.
+	if (failure == Failure::View && aliases.size() + 1 == failViewAt) { return 0x1004; }
 	assert(!aliases.count((uintptr_t)target));
 	aliases[(uintptr_t)target] = {source, size};
 	return 0;
@@ -190,6 +199,12 @@ int main() {
 			Configure(ram, ram == 32 ? 0 : 1);
 			assert(MemoryMap_Setup(flags));
 			assert(allocatedSize < (ram + 16) * 1024 * 1024);
+			// The kernel can use a 2 MiB page wherever a view holds one (the null page moves the views behind it).
+			for (const auto &[address, view] : aliases) {
+				const auto [alias, size] = view;
+				assert(flags != MemMapSetupFlags::Default || size < LARGE_PAGE ||
+					(address - (backing + alias - 0x400000000ULL)) % LARGE_PAGE == 0);
+			}
 #ifndef MASKED_PSP_MEMORY
 			const auto mainBase = base;
 			const unsigned mapsBefore = codeMaps, allocationsBefore = allocations;
@@ -217,7 +232,6 @@ int main() {
 	for (Failure fail : {Failure::Allocate, Failure::Base, Failure::CodeBase, Failure::Map, Failure::Permissions, Failure::View}) {
 		Configure(32, 0);
 		failure = fail;
-		viewAttempts = 0;
 		assert(!MemoryMap_Setup(MemMapSetupFlags::Default));
 		g_arena.ReleaseSpace();
 		assert(!allocatedSize && !codeMapped && aliases.empty() && reservations.empty());
@@ -228,7 +242,6 @@ int main() {
 	const size_t mainViewCount = aliases.size();
 	MemoryMap_Shutdown();
 	for (failViewAt = 1; failViewAt <= mainViewCount; ++failViewAt) {
-		viewAttempts = 0;
 		failure = Failure::View;
 		assert(!MemoryMap_Setup(MemMapSetupFlags::Default));
 		assert(!allocatedSize && !codeMapped && aliases.empty() && reservations.empty());
