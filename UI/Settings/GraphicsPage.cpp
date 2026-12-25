@@ -67,53 +67,44 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 	SettingsPageHost *host = page->Host();
 	const bool isDeko = g_Config.iGPUBackend == (int)GPUBackend::DEKO3D;
 	const bool inGame = PSP_IsInited();
-	const bool lsfgPrepared = SwitchLSFG_IsPrepared();
+	// Vulkan gets ready for LSFG only when PPSSPP starts with a game that has it on. Then, and always with Deko3D, it goes
+	// on and off in the game.
+	const bool live = inGame && SwitchLSFG_IsPrepared();
 	// (looks for a file, so not in the functions below, which run each frame)
 	const bool installed = SwitchLSFG_DllInstalled();
 	const bool fixedMode = g_Config.iSwitchFrameGenerationMode == 0;
-	const auto lsfgLiveEditable = [installed, inGame, lsfgPrepared, isDeko] {
-		return installed && (!inGame || isDeko || lsfgPrepared);
-	};
-	const auto lsfgActiveOrOn = [inGame] {
-		return inGame ? SwitchLSFG_IsEnabled() : g_Config.bSwitchFrameGeneration;
-	};
+	const auto lsfgOn = [live] { return live ? SwitchLSFG_IsEnabled() : g_Config.bSwitchFrameGeneration; };
+	const auto lsfgEditable = [installed, lsfgOn] { return installed && lsfgOn(); };
 
 	page->Header("Lossless Scaling");
-	page->Bool("LSFG",
-		[inGame] { return inGame ? SwitchLSFG_IsEnabled() : g_Config.bSwitchFrameGeneration; },
-		[inGame, isDeko, host](bool on) {
-			if (!inGame) {
-				g_Config.bSwitchFrameGeneration = on;
-				if (host)
-					host->RecreatePageViews();
-				return;
+	page->Bool("LSFG", lsfgOn,
+		[live, isDeko, host](bool on) {
+			if (live) {
+				SwitchLSFG_RequestEnabled(on);
 			}
-			if (isDeko) {
+			if (!live || isDeko) {
 				g_Config.bSwitchFrameGeneration = on;
 			}
-			SwitchLSFG_RequestEnabled(on);
 			if (host)
 				host->RecreatePageViews();
 		})
-		.EnabledFunc([installed, inGame, isDeko, lsfgPrepared] {
-			if (!inGame || !installed)
-				return installed;
-			return isDeko ? (SwitchLSFG_IsEnabled() || SwitchLSFG_IsAvailable() || lsfgPrepared)
-						  : (lsfgPrepared && (SwitchLSFG_IsEnabled() || SwitchLSFG_IsAvailable()));
+		.EnabledFunc([installed, live, isDeko] {
+			return installed && (!live || isDeko || SwitchLSFG_IsEnabled() || SwitchLSFG_IsAvailable());
 		})
-		.Hint(SettingText::Raw(!isDeko && inGame && !lsfgPrepared
-			? "On Vulkan, enable LSFG before launching the game. MAKO Scaler and SMAA work without it."
+		.Hint(SettingText::Raw(inGame && !live
+			? "This session started without LSFG. Turned on here, it runs from the game's next start. MAKO Scaler and SMAA work without it."
 			: "Synthesizes intermediate frames from Lossless.dll."));
 
-	const bool lsfgShown = inGame ? (isDeko ? SwitchLSFG_IsEnabled() : (lsfgPrepared && SwitchLSFG_IsEnabled()))
-								  : g_Config.bSwitchFrameGeneration;
+	const bool lsfgShown = lsfgOn();
 	if (!inGame) {
 		page->Info("Lossless.dll", installed ? "Installed" : "Not installed");
 	}
 
 	if (inGame) {
-		page->Custom("Status", [](UI::ViewGroup *parent) -> UI::View * {
-			return parent->Add(new LiveLsfgStatusItem("Status", []() -> std::string {
+		page->Custom("Status", [live](UI::ViewGroup *parent) -> UI::View * {
+			return parent->Add(new LiveLsfgStatusItem("Status", [live]() -> std::string {
+				if (!live && g_Config.bSwitchFrameGeneration)
+					return "From the next start";
 				if (!SwitchLSFG_IsEnabled())
 					return "Off";
 				if (SwitchLSFG_IsPreparing())
@@ -140,7 +131,7 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 				host->RecreatePageViews();
 		});
 		return choice;
-	}).Visible(lsfgShown).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+	}).Visible(lsfgShown).EnabledFunc(lsfgEditable);
 
 	page->Custom("Multiplier", [host](UI::ViewGroup *parent) -> UI::View * {
 		static const char *names[] = { "2x", "3x", "4x" };
@@ -152,15 +143,15 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 			g_Config.iSwitchFrameGenerationMultiplier = multIdx + 2;
 		});
 		return choice;
-	}).Visible(lsfgShown && fixedMode).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+	}).Visible(lsfgShown && fixedMode).EnabledFunc(lsfgEditable);
 
 	page->Custom("Adaptive target", [host](UI::ViewGroup *parent) -> UI::View * {
 #if defined(__SWITCH2__)
-		static const char *names[] = { "Auto", "60 FPS", "90 FPS", "120 FPS" };
-		static constexpr int values[] = { 0, 60, 90, 120 };
+		static const char *names[] = { "Auto", "50 FPS", "60 FPS", "90 FPS", "120 FPS" };
+		static constexpr int values[] = { 0, 50, 60, 90, 120 };
 #else
-		static const char *names[] = { "Auto", "60 FPS" };
-		static constexpr int values[] = { 0, 60 };
+		static const char *names[] = { "Auto", "50 FPS", "60 FPS" };
+		static constexpr int values[] = { 0, 50, 60 };
 #endif
 		static int targetIdx;
 		targetIdx = 0;
@@ -176,7 +167,7 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 			g_Config.iSwitchFrameGenerationTargetFps = values[targetIdx];
 		});
 		return choice;
-	}).Visible(lsfgShown && !fixedMode).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+	}).Visible(lsfgShown && !fixedMode).EnabledFunc(lsfgEditable);
 
 	page->Custom("Flow resolution", [host](UI::ViewGroup *parent) -> UI::View * {
 		static const char *names[] = { "Quarter", "Half", "Full" };
@@ -187,21 +178,21 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 			names, 0, (int)std::size(names), I18NCat::GRAPHICS, host->PageScreenManager()));
 		choice->OnChoice.Add([](UI::EventParams &) { g_Config.fSwitchFrameGenerationFlowScale = scales[flow]; });
 		return choice;
-	}).Visible(lsfgShown).EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+	}).Visible(lsfgShown).EnabledFunc(lsfgEditable);
 
 	page->Bool(&g_Config.bSwitchFrameGenerationPerformance, "Performance mode")
 		.Visible(lsfgShown)
-		.EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+		.EnabledFunc(lsfgEditable);
 
 #if defined(__SWITCH2__)
 	page->Bool(&g_Config.bSwitchFrameGenerationFp16, "Half-precision (FP16)")
 		.Visible(lsfgShown)
-		.EnabledFunc([installed, inGame, isDeko, lsfgActiveOrOn] { return installed && (isDeko || !inGame) && lsfgActiveOrOn(); })
+		.EnabledFunc([live, isDeko, lsfgEditable] { return (isDeko || !live) && lsfgEditable(); })
 		.Hint(SettingText::Raw("Switch 2 only. Uses FP16 compute shaders with automatic FP32 fallback."));
 
 	page->Bool(&g_Config.bSwitchFrameGeneration120Hz, "120 Hz Docked Mode")
 		.Visible(lsfgShown)
-		.EnabledFunc([lsfgLiveEditable, lsfgActiveOrOn] { return lsfgLiveEditable() && lsfgActiveOrOn(); });
+		.EnabledFunc(lsfgEditable);
 #endif
 
 	page->Header("MAKO Post-Processing");

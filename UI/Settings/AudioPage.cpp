@@ -103,7 +103,7 @@ void BuildAudioSettings(SettingsPage *page) {
 #if PPSSPP_PLATFORM(SWITCH)
 	page->Header("Audio backend");
 	page->Setting(&g_Config.iSwitchAudioBackend).Hint({ I18NCat::DIALOG, "This change will not take effect until PPSSPP is restarted." });
-	page->Setting(&g_Config.iSwitchAudioBuffer).Hint({ I18NCat::DIALOG, "This change will not take effect until PPSSPP is restarted." });
+	page->Setting(&g_Config.iSwitchAudioBuffer);
 #elif defined(SDL)
 	page->Header("Audio backend");
 #if !defined(PPSSPP_SWITCH_SDL_LAUNCHER)
