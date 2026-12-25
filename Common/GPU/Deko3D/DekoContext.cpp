@@ -109,7 +109,8 @@ struct Device {
 	dk::UniqueMemBlock Allocate(uint32_t size, uint32_t flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached,
 								const char *tag = "GPU buffer") {
 		const uint32_t bytes = Align(size, DK_MEMBLOCK_ALIGNMENT);
-		dk::MemBlock block = dk::MemBlockMaker{device, bytes}.setFlags(flags).create();
+		// (create stops the program when there is no memory)
+		dk::MemBlock block = dk::MemBlockMaker{device, bytes}.setFlags(flags).tryCreate();
 		if (!block) {
 			ERROR_LOG(Log::G3D, "deko3d could not allocate %u bytes (%s)", bytes, tag);
 		}
@@ -1291,7 +1292,7 @@ bool Context::OpenGuestScreen(void *window) {
 	const uint32_t size = ((uint32_t)layout.getSize() + layout.getAlignment() - 1) & ~(layout.getAlignment() - 1);
 	guestMemory_ = dk::MemBlockMaker{device_->device, (uint32_t)((size * guestImages_.size() + DK_MEMBLOCK_ALIGNMENT - 1) & ~(DK_MEMBLOCK_ALIGNMENT - 1))}
 					   .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
-					   .create();
+					   .tryCreate();
 	if (!guestMemory_) {
 		return false;
 	}
