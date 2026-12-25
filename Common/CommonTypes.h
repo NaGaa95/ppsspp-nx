@@ -47,8 +47,8 @@ typedef signed __int64 s64;
 #define Waitable _Waitable
 #define ThreadContext _ThreadContext
 #define BreakReason _BreakReason
-#if defined(__SWITCH2__) && defined(__LIBRETRO__)
-// libounce's dlfcn needs newlib's <elf.h>, whose names are ours too (Core/ELF/PSPElfTypes.h)
+#if defined(__SWITCH2__)
+// libounce needs newlib's <elf.h>, whose names are ours too (Core/ELF/PSPElfTypes.h)
 #define Elf32_Addr _nx_Elf32_Addr
 #define Elf32_Half _nx_Elf32_Half
 #define Elf32_Off _nx_Elf32_Off
