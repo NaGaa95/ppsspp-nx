@@ -62,7 +62,8 @@ void SwitchLSFG_Configure(bool prepared, float flowScale, bool performanceMode, 
 void SwitchLSFG_SetDekoStatus(bool available, bool highRate, bool preparing = false);
 // CONTROL_IMPLEMENTATIONS
 
-enum { DkResult_Success, DkResult_Fail, DkBarrier_Full, DkInvalidateFlags_Image, DkBlitFlag_FilterNearest };
+enum { DkResult_Success, DkResult_Fail, DkInvalidateFlags_Image, DkBlitFlag_FilterNearest };
+enum DkBarrier { DkBarrier_None, DkBarrier_Full };
 struct DkImage {
 	unsigned id = 0;
 };
@@ -81,6 +82,7 @@ bool outstandingAcquire = false;
 struct Swapchain {
 	int interval = -1;
 	void setSwapInterval(int value) { interval = value; }
+	explicit operator bool() const { return true; }
 };
 struct Queue {
 	int acquireImage(const Swapchain &) {
@@ -107,7 +109,6 @@ struct CmdBuf {
 } // namespace dk
 struct Device {
 	int device = 1;
-	uint64_t nextImage = 1;
 	Queue queue;
 	dk::UniqueMemBlock Allocate(unsigned, unsigned, const char *) {
 		++allocations;
@@ -125,7 +126,8 @@ struct Image {
 	std::shared_ptr<Device> owner;
 	DkImage image;
 	DkImageView view{};
-	uint64_t identity = 0;
+	bool target = false;
+	uint64_t written = 0;
 	int width = 1280, height = 720;
 	dk::UniqueMemBlock memory;
 	Image() = default;
@@ -251,7 +253,8 @@ struct Context {
 	bool framePreparedFp16_ = false, framePreparationFp16_ = false;
 	bool framePreparationPerformance_ = true, framePreparationStarted_ = false, frameGenerationFailed_ = false;
 	uint64_t lastUniqueFrameSeq_ = 0;
-	bool active_ = false, displayUsed_ = true, stateDirty_ = false, targetBound_ = false;
+	bool active_ = false, displayUsed_ = true, stateDirty_ = false, targetBound_ = false, targetSent_ = false;
+	uint64_t waits_ = 1;
 	int frameGenerationDecision_ = -1, acquired_ = -1;
 	unsigned frameIndex_ = 0, frameCount_ = 0;
 	uint64_t nowNs_ = 1;
@@ -279,6 +282,8 @@ struct Context {
 		CollectRetired();
 	}
 	dk::CmdBuf Commands() { return {}; }
+	void Barrier(DkBarrier mode, uint32_t invalidate);
+	void Written(Image *image, DkBarrier mode = DkBarrier_None, uint32_t invalidate = 0);
 	void Submit(bool wait) {
 		++submissions;
 		gpuBusy = !wait;

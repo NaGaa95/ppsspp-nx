@@ -22,7 +22,6 @@
 #include <map>
 #include <set>
 #include <mutex>
-#include <unordered_map>
 #include <variant>
 #include <vector>
 #include <atomic>
@@ -60,6 +59,9 @@ constexpr uint32_t COMMAND_CHUNK_SIZE = 1024 * 1024;
 // Readbacks reuse one CPU-cached buffer up to this size (reading uncached memory is slow); a larger one is made per call.
 constexpr uint32_t READBACK_KEEP_SIZE = 16 * 1024 * 1024;
 constexpr uint32_t SCRATCH_PER_WARP = 32 * 1024;
+// The queue keeps a job of about 1 KiB here for each compute dispatch, and waits for the GPU when it is full. Frame
+// generation dispatches more than a hundred a frame.
+constexpr uint32_t QUEUE_COMMAND_SIZE = 1024 * 1024;
 constexpr uint32_t TEXTURE_SLAB_SIZE = 2 * 1024 * 1024;
 constexpr uint32_t SHADER_SLAB_SIZE = 1024 * 1024;
 
@@ -90,7 +92,7 @@ struct Device {
 	std::atomic<bool> shaderCodeDirty{false};
 	std::mutex mutex;
 	std::vector<RetiredMemory> pending;
-	uint64_t nextImage = 1, nextSampler = 1;
+	uint64_t nextShader = 1;
 	~Device() {
 		if (queue && !queue.isInErrorState()) {
 			queue.waitIdle();
@@ -115,6 +117,12 @@ struct Device {
 	}
 };
 
+// A descriptor's place in the table that a frame has at the moment (Frame::table).
+struct DescriptorSlot {
+	uint64_t table = 0;
+	uint32_t index = 0;
+};
+
 struct Image : Texture {
 	std::shared_ptr<Device> owner;
 	dk::UniqueMemBlock memory;
@@ -122,7 +130,10 @@ struct Image : Texture {
 	dk::Image image;
 	DkImageView view{};
 	int levels = 1;
-	uint64_t identity = 0;
+	std::array<DescriptorSlot, 4> slots{};  // Plain, as an array, the stencil part, and both.
+	bool target = false;  // Draws can render to it.
+	// Context::waits_ when the GPU last wrote to it, and when a draw last sampled it.
+	uint64_t written = 0, sampled = 0;
 	~Image() override {
 		owner->Retire(std::move(memory));
 		owner->Retire(std::move(pooledMemory));
@@ -173,12 +184,13 @@ struct Layout : InputLayout {
 };
 struct Sampler : SamplerState {
 	DkSamplerDescriptor descriptor{};
-	uint64_t identity = 0;
+	DescriptorSlot slot;
 };
 struct Shader : ShaderModule {
 	std::shared_ptr<Device> owner;
 	MemoryPool::Slice code;
 	DkShader shader{};
+	uint64_t identity = 0;
 	ShaderStage stage;
 	uint32_t arrays = 0;
 	uint32_t textures = 0;
@@ -188,11 +200,14 @@ struct Shader : ShaderModule {
 	ShaderStage GetStage() const override { return stage; }
 };
 struct PipelineDeko : Pipeline {
-	AutoRef<Blend> blend;
-	AutoRef<Depth> depth;
-	AutoRef<Raster> raster;
-	AutoRef<Layout> layout;
-	std::vector<AutoRef<Shader>> shaders;
+	AutoRef<Shader> vertex, fragment;
+	RasterStateDesc raster{};
+	DkColorState color{};
+	DkColorWriteState colorWrite{};
+	DkBlendState blend{};
+	DkDepthStencilState depthStencil{};
+	std::array<DkVtxAttribState, DK_MAX_VERTEX_ATTRIBS> attributes{};
+	uint32_t stride = 0;
 	DkPrimitive primitive = DkPrimitive_Triangles;
 	uint32_t arrays = 0;
 	uint32_t textures = 0;
@@ -298,6 +313,36 @@ struct ResourceBindings {
 	}
 };
 
+// A value the frame's commands have set: it is sent again only when it changes.
+template <typename T>
+struct Sent {
+	T value{};
+	bool known = false;
+	bool Update(const T &wanted) {
+		if (known && !memcmp(&value, &wanted, sizeof(T))) {
+			return false;
+		}
+		value = wanted;
+		known = true;
+		return true;
+	}
+};
+
+struct SentState {
+	bool constants = false;
+	Sent<uint64_t> vertex, fragment;  // Shader::identity
+	Sent<uint32_t> raster, stride;
+	Sent<DkColorState> color;
+	Sent<DkColorWriteState> colorWrite;
+	Sent<DkBlendState> blend;
+	Sent<DkDepthStencilState> depthStencil;
+	Sent<std::array<DkVtxAttribState, DK_MAX_VERTEX_ATTRIBS>> attributes;
+	Sent<DkViewport> viewport;
+	Sent<DkScissor> scissor;
+	Sent<std::array<float, 4>> blendConstant;
+	Sent<std::array<uint8_t, 3>> stencil;
+};
+
 struct Frame {
 	dk::UniqueCmdBuf commands;
 	DkFence fence{};
@@ -310,9 +355,8 @@ struct Frame {
 	size_t commandPeak = 1, uploadPeak = 1;
 	uint32_t uploadOffset = 0;
 	dk::UniqueMemBlock descriptors;
+	uint64_t table = 0;
 	uint32_t imageCount = 0, samplerCount = 0;
-	std::unordered_map<uint64_t, uint32_t> imageCache;
-	std::unordered_map<uint64_t, uint32_t> samplerCache;
 	std::vector<RetiredMemory> retired;
 };
 
@@ -399,16 +443,12 @@ public:
 	}
 	void BindNativeTexture(int slot, void *texture) override {
 		if ((unsigned)slot < MAX_TEXTURE_SLOTS) {
-			textures_[slot] = static_cast<Image *>(texture);
-			textureRefs_[slot] = textures_[slot];
-			textureAspects_[slot] = Aspect::COLOR_BIT;
+			SetTexture(slot, static_cast<Image *>(texture), Aspect::COLOR_BIT);
 		}
 	}
 	void UpdateDynamicUniformBuffer(const void *data, size_t size) override { BindUniform(0, data, size); }
-	void Invalidate(InvalidationFlags flags) override {
-		stateDirty_ = true;
-		resourceBindings_.Invalidate();
-	}
+	// Nothing draws past this context, so the GPU still has what was sent to it.
+	void Invalidate(InvalidationFlags flags) override {}
 	void BindPipeline(Pipeline *pipeline) override {
 		if (pipeline_ != pipeline) {
 			overrideRaster_ = false;
@@ -472,6 +512,20 @@ private:
 	bool EnsureSwapchain();
 	dk::MemBlock ReadbackBuffer(uint32_t bytes, dk::UniqueMemBlock &temporary);
 	bool Apply();
+	void SetTexture(int slot, Image *image, Aspect aspect) {
+		if (textures_[slot] != image) {
+			textures_[slot] = image;
+			textureRefs_[slot] = image;
+		}
+		textureAspects_[slot] = aspect;
+	}
+	void ResetDescriptors(Frame &frame) {
+		frame.table = ++tables_;
+		frame.imageCount = frame.samplerCount = 0;
+	}
+	void Barrier(DkBarrier mode, uint32_t invalidate);
+	void Written(Image *image, DkBarrier mode = DkBarrier_None, uint32_t invalidate = 0);
+	bool TargetSampled() const;
 	Image *Color(Framebuffer *fbo);
 	Image *DepthImage(Framebuffer *fbo);
 	bool Swapchain(std::string *error);
@@ -534,15 +588,22 @@ private:
 	std::array<AutoRef<Sampler>, MAX_TEXTURE_SLOTS> samplerRefs_{};
 	std::array<Upload, 8> uniforms_{};
 	ResourceBindings resourceBindings_;
+	SentState sent_;
+	uint64_t tables_ = 0;
 	InvalidationCallback invalidated_;
 	CullMode cullOverride_ = CullMode::NONE;
 	bool overrideRaster_ = false;
 	bool targetBound_ = false;
+	// The images the GPU renders to, and whether this frame's commands have bound them.
+	Image *boundColor_ = nullptr, *boundDepth_ = nullptr;
+	bool targetSent_ = false;
+	// Counts the barriers that wait for all earlier draws and empty the texture cache.
+	uint64_t waits_ = 1;
 	DkViewport viewport_{};
 	DkScissor scissor_{};
 	std::array<float, 4> blendConstant_{};
 	std::array<uint8_t, 3> stencilParams_{};
-	void RestoreDynamicState();
+	void RestoreTarget();
 };
 
 bool Context::Init(void *window, std::string *error) {
@@ -556,6 +617,8 @@ bool Context::Init(void *window, std::string *error) {
 	}
 	device_->queue = dk::QueueMaker{device_->device}
 						 .setFlags(DkQueueFlags_Graphics | DkQueueFlags_Compute)
+						 .setCommandMemorySize(QUEUE_COMMAND_SIZE)
+						 .setFlushThreshold(QUEUE_COMMAND_SIZE / 8)
 						 .setPerWarpScratchMemorySize(SCRATCH_PER_WARP)
 						 .create();
 	if (!device_->queue) {
@@ -812,10 +875,9 @@ void Context::BeginFrame(DebugFlags flags) {
 	}
 	frame.commands.clear();
 	resourceBindings_.Invalidate();
+	sent_ = {};
 	frame.commandChunk = frame.uploadChunk = frame.uploadOffset = 0;
-	frame.imageCount = frame.samplerCount = 0;
-	frame.imageCache.clear();
-	frame.samplerCache.clear();
+	ResetDescriptors(frame);
 	frame.commands.addMemory(frame.commandMemory[0], 0, dkMemBlockGetSize(frame.commandMemory[0]));
 	frame.commands.bindImageDescriptorSet(frame.descriptors.getGpuAddr(), IMAGE_DESCRIPTORS);
 	// deko3d's clip space Y points up. PPSSPP emits Vulkan coordinates.
@@ -827,6 +889,7 @@ void Context::BeginFrame(DebugFlags flags) {
 	displayUsed_ = false;
 	active_ = true;
 	stateDirty_ = true;
+	targetSent_ = false;
 }
 
 Upload Context::Allocate(uint32_t size, uint32_t alignment) {
@@ -888,6 +951,7 @@ void Context::Submit(bool wait) {
 		frame.retired.clear();
 		frame.commands.clear();
 		resourceBindings_.Invalidate();
+		sent_ = {};
 		frame.commandChunk = 0;
 		frame.commands.addMemory(frame.commandMemory[0], 0, dkMemBlockGetSize(frame.commandMemory[0]));
 		frame.commands.bindImageDescriptorSet(frame.descriptors.getGpuAddr(), IMAGE_DESCRIPTORS);
@@ -896,7 +960,7 @@ void Context::Submit(bool wait) {
 		frame.commands.setViewportSwizzles(0, swizzle);
 		frame.commands.bindSamplerDescriptorSet(frame.descriptors.getGpuAddr() + IMAGE_DESCRIPTORS * sizeof(DkImageDescriptor),
 												SAMPLER_DESCRIPTORS);
-		RestoreDynamicState();
+		RestoreTarget();
 		stateDirty_ = true;
 		if (invalidated_) {
 			invalidated_(InvalidationCallbackFlags::COMMAND_BUFFER_STATE | InvalidationCallbackFlags::RENDER_PASS_STATE);
@@ -940,7 +1004,8 @@ void Context::Wait() {
 void Context::ResetRenderBindings() {
 	resourceBindings_.Invalidate();
 	target_ = nullptr;
-	targetBound_ = false;
+	targetBound_ = targetSent_ = false;
+	boundColor_ = boundDepth_ = nullptr;
 	targetRef_.reset(nullptr);
 	textures_.fill(nullptr);
 	for (auto &texture : textureRefs_) {
@@ -966,6 +1031,30 @@ void Context::StartThreads() {
 		CollectRetired();
 	}
 	resourcesStopped_ = false;
+}
+
+void Context::Barrier(DkBarrier mode, uint32_t invalidate) {
+	Commands().barrier(mode, invalidate);
+	if (mode != DkBarrier_None && (invalidate & DkInvalidateFlags_Image)) {
+		++waits_;
+	}
+}
+
+// Ends every write to an image. Copies, blits and compute give their barrier here. Draws and clears give none: Apply
+// waits before the first draw that samples what they wrote. Textures don't need that: they get copies only, which the
+// draws behind them don't overtake.
+void Context::Written(Image *image, DkBarrier mode, uint32_t invalidate) {
+	if (image && image->target) {
+		image->written = waits_;
+	}
+	if (invalidate) {
+		Barrier(mode, invalidate);
+	}
+}
+
+// Whether earlier draws may still sample what the next one renders to.
+bool Context::TargetSampled() const {
+	return (boundColor_ && boundColor_->sampled == waits_) || (boundDepth_ && boundDepth_->sampled == waits_);
 }
 
 bool Context::ReportQueueFault(const char *operation) {
@@ -1141,7 +1230,7 @@ void Context::UpdateFrameGeneration() {
 			generatedInput_ = frameGenerator_->InputImage();
 			auto *image = new Image();
 			image->owner = device_;
-			image->identity = device_->nextImage++;
+			image->target = true;
 			image->Dimensions(desc);
 			static_cast<DkImage &>(image->image) = *generatedInput_;
 			dkImageViewDefaults(&image->view, &image->image);
@@ -1175,9 +1264,9 @@ bool Context::PresentImage(const DkImage &image, uint32_t width, uint32_t height
 	dkImageViewDefaults(&source, &image);
 	dkImageViewDefaults(&destination, &backbuffers_[acquired_]->image);
 	const DkImageRect rect{0, 0, 0, width, height, 1};
-	auto commands = Commands();
-	commands.barrier(DkBarrier_Full, DkInvalidateFlags_Image);
-	commands.blitImage(source, rect, destination, rect, DkBlitFlag_FilterNearest);
+	Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+	Commands().blitImage(source, rect, destination, rect, DkBlitFlag_FilterNearest);
+	Written(backbuffers_[acquired_].ptr);
 	Submit(false);
 	if (ReportQueueFault("LSFG present")) {
 		return false;
@@ -1246,9 +1335,8 @@ int Context::RecordGuestCopy(const DkImage &source, uint32_t width, uint32_t hei
 	dkImageViewDefaults(&destination, &guestImages_[slot]);
 	const DkImageRect sourceRect{0, 0, 0, width, height, 1};
 	const DkImageRect guestRect{0, 0, 0, guestWidth_, guestHeight_, 1};
-	auto commands = Commands();
-	commands.barrier(DkBarrier_Full, DkInvalidateFlags_Image);
-	commands.blitImage(sourceView, sourceRect, destination, guestRect, DkBlitFlag_FilterLinear);
+	Barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+	Commands().blitImage(sourceView, sourceRect, destination, guestRect, DkBlitFlag_FilterLinear);
 	return slot;
 }
 
@@ -1312,7 +1400,7 @@ void Context::Present(PresentMode mode) {
 				plan.count > 0u ? plan.timestamps.data() : nullptr, plan.count);
 			frameGenerationFailed_ = frameGenerator_->Failed();
 			stateDirty_ = true;
-			targetBound_ = false;
+			targetBound_ = targetSent_ = false;
 			if (invalidated_) {
 				invalidated_(InvalidationCallbackFlags::COMMAND_BUFFER_STATE | InvalidationCallbackFlags::RENDER_PASS_STATE);
 			}
@@ -1434,7 +1522,7 @@ Texture *Context::CreateImage(const TextureDesc &desc, bool render, bool zeroFil
 	std::unique_ptr<Image, void (*)(Image *)> texture(new Image(), [](Image *image) { image->Release(); });
 	texture->owner = device_;
 	texture->Dimensions(desc);
-	texture->identity = device_->nextImage++;
+	texture->target = render;
 	dk::ImageLayout layout;
 	uint32_t flags = 0;
 	if (!DataFormatIsBlockCompressed(desc.format, nullptr)) {
@@ -1507,10 +1595,10 @@ void Context::GenerateMips(Texture *source, int firstLevel) {
 				1};
 			DkImageRect target{0, 0, 0, (uint32_t)std::max(1, texture->Width() >> level), (uint32_t)std::max(1, texture->Height() >> level),
 							   1};
-			Commands().barrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
+			Barrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
 			Commands().blitImage(from, source, to, target, DkBlitFlag_FilterLinear);
 		}
-		Commands().barrier(DkBarrier_None, DkInvalidateFlags_Image);
+		Written(texture, DkBarrier_None, DkInvalidateFlags_Image);
 	}
 }
 
@@ -1577,7 +1665,7 @@ void Context::UpdateTextureLevels(Texture *source, const uint8_t **data, Texture
 		DkImageRect region{0, 0, 0, w, h, d};
 		Commands().copyBufferToImage(buffer, view, region);
 	}
-	Commands().barrier(AFTER_COPY_BARRIER, DkInvalidateFlags_Image);
+	Written(texture, AFTER_COPY_BARRIER, DkInvalidateFlags_Image);
 }
 
 void Context::UpdateTextureRegions(Texture *source, int level, const TextureRegionUpdate *regions, int count) {
@@ -1600,7 +1688,7 @@ void Context::UpdateTextureRegions(Texture *source, int level, const TextureRegi
 		DkImageRect rect{(uint32_t)region.x, (uint32_t)region.y, 0, (uint32_t)region.w, (uint32_t)region.h, 1};
 		Commands().copyBufferToImage(buffer, view, rect);
 	}
-	Commands().barrier(AFTER_COPY_BARRIER, DkInvalidateFlags_Image);
+	Written(texture, AFTER_COPY_BARRIER, DkInvalidateFlags_Image);
 }
 
 SamplerState *Context::SamplerWithLod(const SamplerStateDesc &desc, float minLod, float maxLod, float bias) {
@@ -1627,7 +1715,6 @@ SamplerState *Context::SamplerWithLod(const SamplerStateDesc &desc, float minLod
 		sampler.borderColor[3].value_f = 1.f;
 	}
 	auto *result = new Sampler();
-	result->identity = device_->nextSampler++;
 	dkSamplerDescriptorInitialize(&result->descriptor, &sampler);
 	return result;
 }
@@ -1706,6 +1793,7 @@ ShaderModule *Context::CreateNativeShader(ShaderStage stage, ShaderLanguage lang
 	}
 	std::unique_ptr<Shader, void (*)(Shader *)> shader(new Shader(), [](Shader *s) { s->Release(); });
 	shader->owner = device_;
+	shader->identity = device_->nextShader++;
 	shader->stage = stage;
 	shader->arrays = arrays;
 	shader->textures = textures;
@@ -1744,6 +1832,62 @@ ShaderModule *Context::CreateNativeShader(ShaderStage stage, ShaderLanguage lang
 	return shader.release();
 }
 
+// False for a format that deko3d has no equivalent of here.
+static bool VertexAttributes(const InputLayoutDesc &layout, std::array<DkVtxAttribState, DK_MAX_VERTEX_ATTRIBS> *attributes) {
+	// Fixed attributes still require a valid format, even when unused.
+	for (auto &attribute : *attributes) {
+		attribute.isFixed = true;
+		attribute.size = DkVtxAttribSize_1x32;
+		attribute.type = DkVtxAttribType_Float;
+	}
+	for (const auto &attribute : layout.attributes) {
+		if ((unsigned)attribute.location >= attributes->size()) {
+			return false;
+		}
+		DkVtxAttribState &out = (*attributes)[attribute.location];
+		out.isFixed = false;
+		out.offset = attribute.offset;
+		out.type = DkVtxAttribType_Float;
+		switch (attribute.format) {
+		case DataFormat::R32_FLOAT:
+			out.size = DkVtxAttribSize_1x32;
+			break;
+		case DataFormat::R32G32_FLOAT:
+			out.size = DkVtxAttribSize_2x32;
+			break;
+		case DataFormat::R32G32B32_FLOAT:
+			out.size = DkVtxAttribSize_3x32;
+			break;
+		case DataFormat::R32G32B32A32_FLOAT:
+			out.size = DkVtxAttribSize_4x32;
+			break;
+		case DataFormat::R8G8B8A8_UNORM:
+			out.size = DkVtxAttribSize_4x8;
+			out.type = DkVtxAttribType_Unorm;
+			break;
+		case DataFormat::R8G8B8A8_SNORM:
+			out.size = DkVtxAttribSize_4x8;
+			out.type = DkVtxAttribType_Snorm;
+			break;
+		case DataFormat::R16G16_UNORM:
+			out.size = DkVtxAttribSize_2x16;
+			out.type = DkVtxAttribType_Unorm;
+			break;
+		case DataFormat::R16G16B16A16_UNORM:
+			out.size = DkVtxAttribSize_4x16;
+			out.type = DkVtxAttribType_Unorm;
+			break;
+		case DataFormat::R16G16B16A16_SNORM:
+			out.size = DkVtxAttribSize_4x16;
+			out.type = DkVtxAttribType_Snorm;
+			break;
+		default:
+			return false;
+		}
+	}
+	return true;
+}
+
 Pipeline *Context::CreateGraphicsPipeline(const PipelineDesc &desc, const char *tag) {
 	if (!desc.blend || !desc.depthStencil || !desc.raster || !desc.inputLayout || desc.shaders.size() < 2) {
 		return nullptr;
@@ -1753,17 +1897,44 @@ Pipeline *Context::CreateGraphicsPipeline(const PipelineDesc &desc, const char *
 	if ((unsigned)desc.prim >= std::size(primitives)) {
 		return nullptr;
 	}
+	const InputLayoutDesc &layout = static_cast<Layout *>(desc.inputLayout)->desc;
+	std::array<DkVtxAttribState, DK_MAX_VERTEX_ATTRIBS> attributes{};
+	if (!VertexAttributes(layout, &attributes)) {
+		return nullptr;
+	}
 	auto *pipeline = new PipelineDeko();
-	pipeline->blend = static_cast<Blend *>(desc.blend);
-	pipeline->depth = static_cast<Depth *>(desc.depthStencil);
-	pipeline->raster = static_cast<Raster *>(desc.raster);
-	pipeline->layout = static_cast<Layout *>(desc.inputLayout);
+	pipeline->attributes = attributes;
+	pipeline->stride = (uint32_t)layout.stride;
 	pipeline->primitive = primitives[(unsigned)desc.prim];
 	for (ShaderModule *module : desc.shaders) {
-		pipeline->shaders.emplace_back(static_cast<Shader *>(module));
-		pipeline->arrays |= static_cast<Shader *>(module)->arrays;
-		pipeline->textures |= static_cast<Shader *>(module)->textures;
+		auto *shader = static_cast<Shader *>(module);
+		(shader->stage == ShaderStage::Vertex ? pipeline->vertex : pipeline->fragment) = shader;
+		pipeline->arrays |= shader->arrays;
+		pipeline->textures |= shader->textures;
 	}
+	pipeline->raster = static_cast<Raster *>(desc.raster)->desc;
+	const BlendStateDesc &blend = static_cast<Blend *>(desc.blend)->desc;
+	static const DkLogicOp logic[] = {DkLogicOp_Clear,		DkLogicOp_Set,		   DkLogicOp_Copy,		DkLogicOp_CopyInverted,
+									  DkLogicOp_NoOp,		DkLogicOp_Invert,	   DkLogicOp_And,		DkLogicOp_Nand,
+									  DkLogicOp_Or,			DkLogicOp_Nor,		   DkLogicOp_Xor,		DkLogicOp_Equivalent,
+									  DkLogicOp_AndReverse, DkLogicOp_AndInverted, DkLogicOp_OrReverse, DkLogicOp_OrInverted};
+	dkColorStateDefaults(&pipeline->color);
+	pipeline->color.blendEnableMask = blend.enabled ? 1 : 0;
+	pipeline->color.logicOp = blend.logicEnabled ? logic[(unsigned)blend.logicOp] : DkLogicOp_Copy;
+	dkColorWriteStateDefaults(&pipeline->colorWrite);
+	dkColorWriteStateSetMask(&pipeline->colorWrite, 0, blend.colorMask);
+	dkBlendStateSetOps(&pipeline->blend, (DkBlendOp)((int)blend.eqCol + 1), (DkBlendOp)((int)blend.eqAlpha + 1));
+	dkBlendStateSetFactors(&pipeline->blend, Factor(blend.srcCol), Factor(blend.dstCol), Factor(blend.srcAlpha), Factor(blend.dstAlpha));
+	const DepthStencilStateDesc &depth = static_cast<Depth *>(desc.depthStencil)->desc;
+	DkDepthStencilState &stencil = pipeline->depthStencil;
+	stencil.depthTestEnable = depth.depthTestEnabled;
+	stencil.depthWriteEnable = depth.depthWriteEnabled;
+	stencil.depthCompareOp = (DkCompareOp)((int)depth.depthCompare + 1);
+	stencil.stencilTestEnable = depth.stencilEnabled;
+	stencil.stencilFrontCompareOp = stencil.stencilBackCompareOp = (DkCompareOp)((int)depth.stencil.compareOp + 1);
+	stencil.stencilFrontFailOp = stencil.stencilBackFailOp = (DkStencilOp)((int)depth.stencil.failOp + 1);
+	stencil.stencilFrontPassOp = stencil.stencilBackPassOp = (DkStencilOp)((int)depth.stencil.passOp + 1);
+	stencil.stencilFrontDepthFailOp = stencil.stencilBackDepthFailOp = (DkStencilOp)((int)depth.stencil.depthFailOp + 1);
 	return pipeline;
 }
 
@@ -1775,23 +1946,24 @@ void Context::BindUniform(unsigned binding, const void *data, size_t size) {
 	if (!upload.cpu) {
 		return;
 	}
-	memset(upload.cpu, 0, upload.gpu.size);
 	memcpy(upload.cpu, data, size);
+	memset(upload.cpu + size, 0, upload.gpu.size - size);
 	uniforms_[binding] = upload;
 }
 
 void Context::BindTextures(int start, int count, Texture **textures, TextureBindFlags flags) {
 	for (int i = 0; i < count && start + i < MAX_TEXTURE_SLOTS; ++i) {
-		textures_[start + i] = static_cast<Image *>(textures[i]);
-		textureRefs_[start + i] = textures_[start + i];
-		textureAspects_[start + i] = Aspect::COLOR_BIT;
+		SetTexture(start + i, static_cast<Image *>(textures[i]), Aspect::COLOR_BIT);
 	}
 }
 
 void Context::BindSamplerStates(int start, int count, SamplerState **states) {
 	for (int i = 0; i < count && start + i < MAX_TEXTURE_SLOTS; ++i) {
-		samplerRefs_[start + i] = static_cast<Sampler *>(states[i]);
-		samplers_[start + i] = samplerRefs_[start + i].ptr;
+		auto *sampler = static_cast<Sampler *>(states[i]);
+		if (samplers_[start + i] != sampler) {
+			samplers_[start + i] = sampler;
+			samplerRefs_[start + i] = sampler;
+		}
 	}
 }
 
@@ -1805,135 +1977,84 @@ bool Context::Apply() {
 			device_->shaderCodeDirty.exchange(false, std::memory_order_acq_rel)) {
 			cmd.barrier(DkBarrier_None, DkInvalidateFlags_Shader);
 		}
-		DkShader const *shaders[2]{};
-		uint32_t clipMask = 0, cullMask = 0;
-		for (auto &shader : pipeline_->shaders) {
-			shaders[shader->stage == ShaderStage::Vertex ? 0 : 1] = &shader->shader;
-			if (shader->stage == ShaderStage::Vertex) {
-				clipMask = shader->clipMask;
-				cullMask = shader->cullMask;
-			}
+		const PipelineDeko &pipeline = *pipeline_;
+		uint32_t stages = 0;
+		if (!sent_.constants) {
+			// All native framebuffers are single-sample. Bind the full draw state,
+			// including stages and sample settings unused by PPSSPP.
+			stages = DkStageFlag_GraphicsMask;
+			cmd.bindMultisampleState(dk::MultisampleState{});
+			// Maxwell sample masks use only the low 16 bits, including at 1x.
+			cmd.setSampleMask(0xFFFF);
+			cmd.setPrimitiveRestart(false, 0xFFFF);
+			sent_.constants = true;
 		}
-		cmd.bindShaders(DkStageFlag_GraphicsMask, {shaders[0], shaders[1]});
-		cmd.setClipDistances(clipMask, cullMask);
-		// All native framebuffers are single-sample. Bind the full draw state,
-		// including stages and sample settings unused by PPSSPP.
-		cmd.bindMultisampleState(dk::MultisampleState{});
-		// Maxwell sample masks use only the low 16 bits, including at 1x.
-		cmd.setSampleMask(0xFFFF);
-		cmd.setPrimitiveRestart(false, 0xFFFF);
-		const auto &raster = pipeline_->raster->desc;
-		dk::RasterizerState rasterState;
-		const CullMode cull = overrideRaster_ ? cullOverride_ : raster.cull;
-		rasterState
-			.setCullMode(cull == CullMode::NONE	   ? DkFace_None
-						 : cull == CullMode::FRONT ? DkFace_Front
-						 : cull == CullMode::BACK  ? DkFace_Back
-												   : DkFace_FrontAndBack)
-			.setFrontFace(raster.frontFace == Facing::CCW ? DkFrontFace_CCW : DkFrontFace_CW)
-			.setDepthClampEnable(depthClamp_)
-			.setProvokingVertex(DkProvokingVertex_Last);
-		cmd.bindRasterizerState(rasterState);
-		const auto &blend = pipeline_->blend->desc;
-		dk::ColorState color;
-		color.setBlendEnableMask(blend.enabled ? 1 : 0);
-		static const DkLogicOp logic[] = {DkLogicOp_Clear,		DkLogicOp_Set,		   DkLogicOp_Copy,		DkLogicOp_CopyInverted,
-										  DkLogicOp_NoOp,		DkLogicOp_Invert,	   DkLogicOp_And,		DkLogicOp_Nand,
-										  DkLogicOp_Or,			DkLogicOp_Nor,		   DkLogicOp_Xor,		DkLogicOp_Equivalent,
-										  DkLogicOp_AndReverse, DkLogicOp_AndInverted, DkLogicOp_OrReverse, DkLogicOp_OrInverted};
-		color.logicOp = blend.logicEnabled ? logic[(unsigned)blend.logicOp] : DkLogicOp_Copy;
-		cmd.bindColorState(color);
-		dk::ColorWriteState write;
-		write.setMask(0, blend.colorMask);
-		cmd.bindColorWriteState(write);
-		dk::BlendState blending;
-		blending.setOps((DkBlendOp)((int)blend.eqCol + 1), (DkBlendOp)((int)blend.eqAlpha + 1));
-		blending.setFactors(Factor(blend.srcCol), Factor(blend.dstCol), Factor(blend.srcAlpha), Factor(blend.dstAlpha));
-		cmd.bindBlendStates(0, blending);
-		const auto &depth = pipeline_->depth->desc;
-		dk::DepthStencilState stencil;
-		stencil.setDepthTestEnable(depth.depthTestEnabled)
-			.setDepthWriteEnable(depth.depthWriteEnabled)
-			.setDepthCompareOp((DkCompareOp)((int)depth.depthCompare + 1));
-		stencil.setStencilTestEnable(depth.stencilEnabled);
-		stencil.setStencilFrontCompareOp((DkCompareOp)((int)depth.stencil.compareOp + 1))
-			.setStencilBackCompareOp((DkCompareOp)((int)depth.stencil.compareOp + 1));
-		stencil.setStencilFrontFailOp((DkStencilOp)((int)depth.stencil.failOp + 1))
-			.setStencilBackFailOp((DkStencilOp)((int)depth.stencil.failOp + 1));
-		stencil.setStencilFrontPassOp((DkStencilOp)((int)depth.stencil.passOp + 1))
-			.setStencilBackPassOp((DkStencilOp)((int)depth.stencil.passOp + 1));
-		stencil.setStencilFrontDepthFailOp((DkStencilOp)((int)depth.stencil.depthFailOp + 1))
-			.setStencilBackDepthFailOp((DkStencilOp)((int)depth.stencil.depthFailOp + 1));
-		cmd.bindDepthStencilState(stencil);
-		std::array<DkVtxAttribState, 16> attributes{};
-		// Fixed attributes still require a valid format, even when unused.
-		for (auto &attribute : attributes) {
-			attribute.isFixed = true;
-			attribute.size = DkVtxAttribSize_1x32;
-			attribute.type = DkVtxAttribType_Float;
+		if (sent_.vertex.Update(pipeline.vertex->identity)) {
+			stages |= DkStageFlag_Vertex;
+			cmd.setClipDistances(pipeline.vertex->clipMask, pipeline.vertex->cullMask);
 		}
-		for (const auto &attribute : pipeline_->layout->desc.attributes) {
-			if ((unsigned)attribute.location >= attributes.size()) {
-				return false;
-			}
-			DkVtxAttribState &out = attributes[attribute.location];
-			out.isFixed = false;
-			out.offset = attribute.offset;
-			out.type = DkVtxAttribType_Float;
-			switch (attribute.format) {
-			case DataFormat::R32_FLOAT:
-				out.size = DkVtxAttribSize_1x32;
-				break;
-			case DataFormat::R32G32_FLOAT:
-				out.size = DkVtxAttribSize_2x32;
-				break;
-			case DataFormat::R32G32B32_FLOAT:
-				out.size = DkVtxAttribSize_3x32;
-				break;
-			case DataFormat::R32G32B32A32_FLOAT:
-				out.size = DkVtxAttribSize_4x32;
-				break;
-			case DataFormat::R8G8B8A8_UNORM:
-				out.size = DkVtxAttribSize_4x8;
-				out.type = DkVtxAttribType_Unorm;
-				break;
-			case DataFormat::R8G8B8A8_SNORM:
-				out.size = DkVtxAttribSize_4x8;
-				out.type = DkVtxAttribType_Snorm;
-				break;
-			case DataFormat::R16G16_UNORM:
-				out.size = DkVtxAttribSize_2x16;
-				out.type = DkVtxAttribType_Unorm;
-				break;
-			case DataFormat::R16G16B16A16_UNORM:
-				out.size = DkVtxAttribSize_4x16;
-				out.type = DkVtxAttribType_Unorm;
-				break;
-			case DataFormat::R16G16B16A16_SNORM:
-				out.size = DkVtxAttribSize_4x16;
-				out.type = DkVtxAttribType_Snorm;
-				break;
-			default:
-				return false;
-			}
+		if (sent_.fragment.Update(pipeline.fragment->identity)) {
+			stages |= DkStageFlag_Fragment;
 		}
-		cmd.bindVtxAttribState(attributes);
-		DkVtxBufferState buffer{(uint32_t)pipeline_->layout->desc.stride, 0};
-		cmd.bindVtxBufferState(buffer);
+		if (stages) {
+			cmd.bindShaders(stages, {&pipeline.vertex->shader, &pipeline.fragment->shader});
+		}
+		const CullMode cull = overrideRaster_ ? cullOverride_ : pipeline.raster.cull;
+		if (sent_.raster.Update((uint32_t)cull << 2 | (uint32_t)pipeline.raster.frontFace << 1 | (uint32_t)depthClamp_)) {
+			dk::RasterizerState raster;
+			raster
+				.setCullMode(cull == CullMode::NONE	   ? DkFace_None
+							 : cull == CullMode::FRONT ? DkFace_Front
+							 : cull == CullMode::BACK  ? DkFace_Back
+													   : DkFace_FrontAndBack)
+				.setFrontFace(pipeline.raster.frontFace == Facing::CCW ? DkFrontFace_CCW : DkFrontFace_CW)
+				.setDepthClampEnable(depthClamp_)
+				.setProvokingVertex(DkProvokingVertex_Last);
+			cmd.bindRasterizerState(raster);
+		}
+		if (sent_.color.Update(pipeline.color)) {
+			cmd.bindColorState(pipeline.color);
+		}
+		if (sent_.colorWrite.Update(pipeline.colorWrite)) {
+			cmd.bindColorWriteState(pipeline.colorWrite);
+		}
+		if (sent_.blend.Update(pipeline.blend)) {
+			cmd.bindBlendStates(0, pipeline.blend);
+		}
+		if (sent_.depthStencil.Update(pipeline.depthStencil)) {
+			cmd.bindDepthStencilState(pipeline.depthStencil);
+		}
+		if (sent_.attributes.Update(pipeline.attributes)) {
+			cmd.bindVtxAttribState(pipeline.attributes);
+		}
+		if (sent_.stride.Update(pipeline.stride)) {
+			cmd.bindVtxBufferState(DkVtxBufferState{pipeline.stride, 0});
+		}
 		stateDirty_ = false;
+	}
+	if (sent_.viewport.Update(viewport_)) {
+		cmd.setViewports(0, viewport_);
+	}
+	if (sent_.scissor.Update(scissor_)) {
+		cmd.setScissors(0, scissor_);
+	}
+	if (sent_.blendConstant.Update(blendConstant_)) {
+		cmd.setBlendConst(blendConstant_[0], blendConstant_[1], blendConstant_[2], blendConstant_[3]);
+	}
+	if (sent_.stencil.Update(stencilParams_)) {
+		cmd.setStencil(DkFace_FrontAndBack, stencilParams_[1], stencilParams_[0], stencilParams_[2]);
 	}
 	Frame &frame = Current();
 	if (frame.imageCount + MAX_TEXTURE_SLOTS >= IMAGE_DESCRIPTORS || frame.samplerCount + MAX_TEXTURE_SLOTS >= SAMPLER_DESCRIPTORS) {
 		Submit(true);
-		frame.imageCount = frame.samplerCount = 0;
-		frame.imageCache.clear();
-		frame.samplerCache.clear();
+		ResetDescriptors(frame);
 		return Apply();
 	}
 	auto *images = (DkImageDescriptor *)frame.descriptors.getCpuAddr();
 	auto *samplers = (DkSamplerDescriptor *)(images + IMAGE_DESCRIPTORS);
 	std::array<DkResHandle, MAX_TEXTURE_SLOTS> handles{};
-	bool changed = false;
+	std::array<Image *, MAX_TEXTURE_SLOTS> sampled{};
+	bool changed = false, wait = TargetSampled();
 	for (unsigned i = 0; i < MAX_TEXTURE_SLOTS; ++i) {
 		if (!(pipeline_->textures & (1u << i))) {
 			continue;
@@ -1943,13 +2064,13 @@ bool Context::Apply() {
 		if (!image || !sampler) {
 			return false;
 		}
+		sampled[i] = image;
+		wait |= image->written == waits_;
 		const bool array = (pipeline_->arrays & (1u << i)) != 0;
 		const bool stencilView = textureAspects_[i] == Aspect::STENCIL_BIT;
-		const uint64_t key = image->identity * 4 + array + (stencilView ? 2 : 0);
-		auto found = frame.imageCache.find(key);
-		uint32_t imageIndex;
-		if (found == frame.imageCache.end()) {
-			imageIndex = frame.imageCount++;
+		DescriptorSlot &slot = image->slots[(array ? 1 : 0) + (stencilView ? 2 : 0)];
+		if (slot.table != frame.table) {
+			slot = {frame.table, frame.imageCount++};
 			DkImageView view = image->view;
 			if (stencilView) {
 				view.dsSource = DkDsSource_Stencil;
@@ -1958,64 +2079,59 @@ bool Context::Apply() {
 				view.type = DkImageType_2DArray;
 				view.layerCount = 1;
 			}
-			dkImageDescriptorInitialize(&images[imageIndex], &view, false, false);
-			frame.imageCache.emplace(key, imageIndex);
+			dkImageDescriptorInitialize(&images[slot.index], &view, false, false);
 			changed = true;
-		} else {
-			imageIndex = found->second;
 		}
-		auto sample = frame.samplerCache.find(sampler->identity);
-		uint32_t samplerIndex;
-		if (sample == frame.samplerCache.end()) {
-			samplerIndex = frame.samplerCount++;
-			samplers[samplerIndex] = sampler->descriptor;
-			frame.samplerCache.emplace(sampler->identity, samplerIndex);
+		if (sampler->slot.table != frame.table) {
+			sampler->slot = {frame.table, frame.samplerCount++};
+			samplers[sampler->slot.index] = sampler->descriptor;
 			changed = true;
-		} else {
-			samplerIndex = sample->second;
 		}
-		handles[i] = dkMakeTextureHandle(imageIndex, samplerIndex);
+		handles[i] = dkMakeTextureHandle(slot.index, sampler->slot.index);
 	}
 	if (changed) {
 		cmd.barrier(DkBarrier_None, DkInvalidateFlags_Descriptors);
 	}
+	if (wait) {
+		Barrier(DkBarrier_Fragments, DkInvalidateFlags_Image);
+	}
+	for (Image *image : sampled) {
+		if (image) {
+			image->sampled = waits_;
+		}
+	}
 	resourceBindings_.Apply(cmd, handles, uniforms_);
+	Written(boundColor_);
+	Written(boundDepth_);
 	return true;
 }
 
 void Context::SetScissorRect(int x, int y, int w, int h) {
 	const int left = std::max(0, x), top = std::max(0, y);
-	DkScissor scissor{(uint32_t)left, (uint32_t)top, (uint32_t)std::max(0, w - (left - x)), (uint32_t)std::max(0, h - (top - y))};
-	scissor_ = scissor;
-	Commands().setScissors(0, scissor);
+	scissor_ = {(uint32_t)left, (uint32_t)top, (uint32_t)std::max(0, w - (left - x)), (uint32_t)std::max(0, h - (top - y))};
 }
 
 void Context::SetViewport(const Viewport &vp) {
-	DkViewport viewport{vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height, vp.MinDepth, vp.MaxDepth};
-	viewport_ = viewport;
-	Commands().setViewports(0, viewport);
+	viewport_ = {vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height, vp.MinDepth, vp.MaxDepth};
 }
 
 void Context::SetBlendFactor(float color[4]) {
 	std::copy(color, color + 4, blendConstant_.begin());
-	Commands().setBlendConst(color[0], color[1], color[2], color[3]);
 }
 void Context::SetStencilParams(uint8_t ref, uint8_t write, uint8_t compare) {
 	stencilParams_ = {ref, write, compare};
-	Commands().setStencil(DkFace_FrontAndBack, write, ref, compare);
 }
 
-void Context::RestoreDynamicState() {
+void Context::RestoreTarget() {
 	if (targetBound_) {
 		Image *color = Color(target_), *depth = DepthImage(target_);
 		if (color) {
 			Current().commands.bindRenderTargets(&color->view, depth ? &depth->view : nullptr);
+			boundColor_ = color;
+			boundDepth_ = depth;
+			targetSent_ = true;
 		}
 	}
-	Current().commands.setViewports(0, viewport_);
-	Current().commands.setScissors(0, scissor_);
-	Current().commands.setBlendConst(blendConstant_[0], blendConstant_[1], blendConstant_[2], blendConstant_[3]);
-	Current().commands.setStencil(DkFace_FrontAndBack, stencilParams_[1], stencilParams_[0], stencilParams_[2]);
 }
 
 bool Context::DispatchScale(ShaderModule *module, Deko3DUpload input, Texture *sourceTexture, Texture *targetTexture, int level,
@@ -2032,9 +2148,7 @@ bool Context::DispatchScale(ShaderModule *module, Deko3DUpload input, Texture *s
 	Frame &frame = Current();
 	if (frame.imageCount + 2 >= IMAGE_DESCRIPTORS || frame.samplerCount + 1 >= SAMPLER_DESCRIPTORS) {
 		Submit(true);
-		frame.imageCount = frame.samplerCount = 0;
-		frame.imageCache.clear();
-		frame.samplerCache.clear();
+		ResetDescriptors(frame);
 	}
 	Upload uniforms = Allocate(256);
 	if (!uniforms.cpu) {
@@ -2043,7 +2157,7 @@ bool Context::DispatchScale(ShaderModule *module, Deko3DUpload input, Texture *s
 	memset(uniforms.cpu, 0, 256);
 	memcpy(uniforms.cpu, params, paramSize);
 	auto cmd = Commands();
-	cmd.barrier(DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+	Barrier(DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
 	resourceBindings_.Invalidate();
 	cmd.bindShaders(DkStageFlag_Compute, &shader->shader);
 	cmd.bindUniformBuffer(DkStage_Compute, 5, uniforms.gpu.addr, 256);
@@ -2073,7 +2187,7 @@ bool Context::DispatchScale(ShaderModule *module, Deko3DUpload input, Texture *s
 	}
 	cmd.barrier(DkBarrier_None, DkInvalidateFlags_Descriptors);
 	cmd.dispatchCompute(groupsX, groupsY, 1);
-	cmd.barrier(DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+	Written(target, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
 	stateDirty_ = true;
 	return true;
 }
@@ -2120,7 +2234,7 @@ bool Context::ReadTexture(Texture *texture, int level, void *pixels, int stride)
 	view.mipLevelCount = 1;
 	DkCopyBuf buffer{memory.getGpuAddr(), 0, 0};
 	DkImageRect region{0, 0, 0, (uint32_t)w, (uint32_t)h, 1};
-	Commands().barrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
+	Barrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
 	Commands().copyImageToBuffer(view, region, buffer);
 	Submit(true);
 	armDCacheFlush(memory.getCpuAddr(), w * h * bpp);
@@ -2134,7 +2248,7 @@ void Context::DrawUP(const void *vertices, int count) {
 	if (!Apply()) {
 		return;
 	}
-	Upload upload = Push(vertices, count * pipeline_->layout->desc.stride, 16);
+	Upload upload = Push(vertices, count * pipeline_->stride, 16);
 	if (!upload.cpu) {
 		return;
 	}
@@ -2146,7 +2260,7 @@ void Context::DrawIndexedUP(const void *vertices, int vertexCount, const void *i
 	if (!Apply()) {
 		return;
 	}
-	Upload v = Push(vertices, vertexCount * pipeline_->layout->desc.stride, 16);
+	Upload v = Push(vertices, vertexCount * pipeline_->stride, 16);
 	Upload i = Push(indices, indexCount * sizeof(uint16_t), 4);
 	if (!v.cpu || !i.cpu) {
 		return;
@@ -2160,7 +2274,7 @@ void Context::Draw(int count, int offset) {
 	if (!vertex_ || !pipeline_) {
 		return;
 	}
-	const int stride = pipeline_->layout->desc.stride;
+	const int stride = pipeline_->stride;
 	const size_t begin = vertexOffset_ + (size_t)offset * stride;
 	if (begin > vertex_->bytes.size() || (size_t)count * stride > vertex_->bytes.size() - begin) {
 		return;
@@ -2176,7 +2290,7 @@ void Context::DrawIndexed(int count, int offset) {
 	if (indexBegin > index_->bytes.size() || (size_t)count * 2 > index_->bytes.size() - indexBegin) {
 		return;
 	}
-	const int stride = pipeline_->layout->desc.stride;
+	const int stride = pipeline_->stride;
 	if (vertexOffset_ < 0 || (size_t)vertexOffset_ >= vertex_->bytes.size() || stride <= 0) {
 		return;
 	}
@@ -2204,7 +2318,7 @@ void Context::DrawIndexedClippedBatchUP(const void *vertices, int vertexCount, c
 			continue;
 		}
 		// The draws share the vertices and indices: they are uploaded once (again only for another vertex size).
-		const int stride = pipeline_->layout->desc.stride;
+		const int stride = pipeline_->stride;
 		if (stride != vertexStride) {
 			vertexStride = stride;
 			vertexUpload = Push(vertices, vertexCount * stride, 16);
@@ -2244,7 +2358,7 @@ bool Context::Swapchain(std::string *error) {
 	for (unsigned i = 0; i < images.size(); ++i) {
 		auto *image = new Image();
 		image->owner = device_;
-		image->identity = device_->nextImage++;
+		image->target = true;
 		TextureDesc desc{};
 		desc.width = width;
 		desc.height = height;
@@ -2330,8 +2444,8 @@ Image *Context::Color(Framebuffer *framebuffer) {
 				generatedInput_ = input;
 				static_cast<DkImage &>(generatedDisplay_->image) = *input;
 				dkImageViewDefaults(&generatedDisplay_->view, &generatedDisplay_->image);
-				generatedDisplay_->identity = device_->nextImage++;
-				targetBound_ = false;
+				generatedDisplay_->slots = {};
+				targetBound_ = targetSent_ = false;
 			}
 		}
 		return generatedDisplay_.ptr;
@@ -2363,13 +2477,24 @@ void Context::BindFramebufferAsRenderTarget(Framebuffer *framebuffer, const Rend
 	if (!color) {
 		return;
 	}
-	const DkImageView *view = &color->view;
-	Commands().barrier(DkBarrier_Fragments, DkInvalidateFlags_Image);
-	Commands().bindRenderTargets(view, depth ? &depth->view : nullptr);
+	const bool clear = rp.color == RPAction::CLEAR || rp.depth == RPAction::CLEAR || rp.stencil == RPAction::CLEAR;
+	if (!targetSent_ || boundColor_ != color || boundDepth_ != depth) {
+		if (!targetSent_) {
+			// The last frame's copies may still read the images.
+			Barrier(DkBarrier_Fragments, DkInvalidateFlags_Image);
+		}
+		Commands().bindRenderTargets(&color->view, depth ? &depth->view : nullptr);
+		boundColor_ = color;
+		boundDepth_ = depth;
+		targetSent_ = true;
+	} else if (!clear) {
+		// The GE code binds the target again for each draw that samples a framebuffer.
+		return;
+	}
 	target_ = framebuffer;
 	targetBound_ = true;
 	targetRef_ = static_cast<FramebufferDeko *>(PrimaryToNull(framebuffer));
-	if (rp.color == RPAction::CLEAR || rp.depth == RPAction::CLEAR || rp.stencil == RPAction::CLEAR) {
+	if (clear) {
 		SetScissorRect(0, 0, color->Width(), color->Height());
 		Aspect aspects = Aspect::NO_BIT;
 		if (rp.color == RPAction::CLEAR) {
@@ -2392,28 +2517,31 @@ void Context::BindFramebufferAsTexture(Framebuffer *fbo, int binding, Aspect asp
 	if ((unsigned)binding >= MAX_TEXTURE_SLOTS) {
 		return;
 	}
-	textures_[binding] = (aspect & Aspect::COLOR_BIT) ? Color(fbo) : DepthImage(fbo);
-	textureRefs_[binding] = textures_[binding];
-	textureAspects_[binding] = aspect;
-	Commands().barrier(DkBarrier_Fragments, DkInvalidateFlags_Image);
+	SetTexture(binding, (aspect & Aspect::COLOR_BIT) ? Color(fbo) : DepthImage(fbo), aspect);
 }
 
 void Context::Clear(Aspect aspects, uint32_t color, float depth, int stencil) {
 	// deko3d clears stay inside the scissor, but thin3d clears the whole target (as Vulkan and D3D11 do).
 	// The current scissor can still be a smaller target's, like the backbuffer's after the UI.
 	Image *target = Color(target_);
+	if (TargetSampled()) {
+		Barrier(DkBarrier_Fragments, DkInvalidateFlags_Image);
+	}
 	if (target) {
-		Commands().setScissors(0, DkScissor{0, 0, (uint32_t)target->Width(), (uint32_t)target->Height()});
+		const DkScissor all{0, 0, (uint32_t)target->Width(), (uint32_t)target->Height()};
+		auto cmd = Commands();
+		if (sent_.scissor.Update(all)) {
+			cmd.setScissors(0, all);
+		}
 	}
 	if (aspects & Aspect::COLOR_BIT) {
 		const float rgba[] = {(color & 255) / 255.f, ((color >> 8) & 255) / 255.f, ((color >> 16) & 255) / 255.f, (color >> 24) / 255.f};
 		Commands().clearColor(0, DkColorMask_RGBA, rgba[0], rgba[1], rgba[2], rgba[3]);
+		Written(boundColor_);
 	}
 	if ((aspects & (Aspect::DEPTH_BIT | Aspect::STENCIL_BIT)) && DepthImage(target_)) {
 		Commands().clearDepthStencil((bool)(aspects & Aspect::DEPTH_BIT), depth, (aspects & Aspect::STENCIL_BIT) ? 255 : 0, stencil);
-	}
-	if (target) {
-		Commands().setScissors(0, scissor_);
+		Written(boundDepth_);
 	}
 }
 
@@ -2445,7 +2573,7 @@ void Context::CopyFramebufferImage(Framebuffer *src, int level, int x, int y, in
 		b.mipLevelCount = 1;
 		DkImageRect from{(uint32_t)x, (uint32_t)y, (uint32_t)z, (uint32_t)width, (uint32_t)height, 1};
 		DkImageRect to{(uint32_t)dx, (uint32_t)dy, (uint32_t)dz, (uint32_t)width, (uint32_t)height, 1};
-		Commands().barrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
+		Barrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
 		if (plane && zPlane != sPlane) {
 			// The copy engine transfers packed Z24S8. Keep the unrequested plane intact.
 			// Ordinary depth blits use FramebufferManagerCommon's shader path instead.
@@ -2469,7 +2597,7 @@ void Context::CopyFramebufferImage(Framebuffer *src, int level, int x, int y, in
 		} else {
 			Commands().copyImage(a, from, b, to);
 		}
-		Commands().barrier(AFTER_COPY_BARRIER, DkInvalidateFlags_Image);
+		Written(target, AFTER_COPY_BARRIER, DkInvalidateFlags_Image);
 	}
 }
 
@@ -2506,9 +2634,9 @@ bool Context::BlitFramebuffer(Framebuffer *src, int sx1, int sy1, int sx2, int s
 	}
 	DkImageRect from{(uint32_t)sx1, (uint32_t)sy1, 0, (uint32_t)(sx2 - sx1), (uint32_t)(sy2 - sy1), 1};
 	DkImageRect to{(uint32_t)dx1, (uint32_t)dy1, 0, (uint32_t)(dx2 - dx1), (uint32_t)(dy2 - dy1), 1};
-	Commands().barrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
+	Barrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
 	Commands().blitImage(source->view, from, target->view, to, flags);
-	Commands().barrier(DkBarrier_None, DkInvalidateFlags_Image);
+	Written(target, DkBarrier_Primitives, DkInvalidateFlags_Image);
 	return true;
 }
 
@@ -2540,7 +2668,7 @@ bool Context::CopyFramebufferToMemory(Framebuffer *src, Aspect aspect, int x, in
 	}
 	DkCopyBuf buffer{readback.getGpuAddr(), 0, 0};
 	DkImageRect region{(uint32_t)x, (uint32_t)y, 0, (uint32_t)w, (uint32_t)h, 1};
-	Commands().barrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
+	Barrier(DkBarrier_Primitives, DkInvalidateFlags_Image);
 	Commands().copyImageToBuffer(source->view, region, buffer);
 	Submit(true);
 	armDCacheFlush(readback.getCpuAddr(), w * h * 4);

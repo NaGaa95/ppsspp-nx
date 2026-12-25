@@ -45,6 +45,7 @@ def main():
         "bool SwitchLSFG_IsEnabled()", "bool SwitchLSFG_IsHighRatePassthrough()",
         "bool SwitchLSFG_RequestEnabled(", "void SwitchLSFG_ResetSession()"))
     methods = "\n".join(function(context, signature) for signature in (
+        "void Context::Barrier(", "void Context::Written(",
         "void Context::UpdateFrameGeneration()", "bool Context::PresentImage(",
         "void Context::Present(PresentMode mode)"))
     # Keep all production pacing logic; substitute only its wall-clock input.

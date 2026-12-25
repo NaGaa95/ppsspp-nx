@@ -36,8 +36,9 @@ fixture = fixture.replace('// BINDING_IMPLEMENTATIONS', '\n'.join(
 
 # Command/descriptor resets and foreign GPU work must invalidate cached graphics state.
 for signature in ('void Context::BeginFrame(', 'void Context::Submit(', 'void Context::ResetRenderBindings()',
-                  'bool Context::DispatchScale(', 'void Context::Present(', 'void Invalidate(InvalidationFlags'):
+                  'bool Context::DispatchScale(', 'void Context::Present('):
     assert 'resourceBindings_.Invalidate();' in definition(signature), signature
+assert source.count('frame.commands.clear();') == source.count('sent_ = {};')
 assert source.count('frame.commands.clear();') == source.count('frame.commands.clear();\n' + '\t' +
     'resourceBindings_.Invalidate();') + source.count('frame.commands.clear();\n\t\tresourceBindings_.Invalidate();')
 apply = definition('bool Context::Apply()')
