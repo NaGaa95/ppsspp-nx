@@ -360,6 +360,7 @@ public:
 	bool bSwitchMakoScaler = false;
 	int iSwitchMakoScalerSharpness = 50;  // 0..100%
 	bool bSwitchMakoSMAA = false;
+	bool bSwitchHandheldGpuBoost = false;  // Switch 1 only.
 	// Switch 2: what GameShare's guest console plays, 0 the PSP's controls with this console, 1 the controls alone
 	int iSwitchGameSharePlayer = 0;
 

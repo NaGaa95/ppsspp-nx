@@ -6105,6 +6105,9 @@ void Launcher::ConfigSettings(std::string_view section, Entry *entry) {
 				(key == "GameBootAnimation" && !GameBootAnimation::Available())) {
 				row.description += "\n\n" + std::string(Tr("Requires installed PSP firmware."));
 			}
+			if (key == "SwitchHandheldGpuBoost") {
+				row.description += "\n\n" + std::string(Tr("Handheld, the GPU runs at 460.8 MHz in place of 307.2 MHz. This costs battery."));
+			}
 			rows.push_back(std::move(row));
 		}
 		return rows;

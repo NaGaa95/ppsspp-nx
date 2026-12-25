@@ -106,6 +106,7 @@ using namespace std::placeholders;
 
 #if PPSSPP_PLATFORM(SWITCH)
 #include "Common/GPU/Vulkan/SwitchLSFG.h"
+#include "Common/SwitchClocks.h"
 #endif
 
 #if PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(UWP)
@@ -611,6 +612,12 @@ EmuScreen::~EmuScreen() {
 	}
 
 	_dbg_assert_(coreState == CORE_POWERDOWN);
+#if PPSSPP_PLATFORM(SWITCH)
+	SwitchClocks_SetLoading(false);
+#if !defined(__SWITCH2__)
+	SwitchClocks_SetHandheldGpuBoost(false);
+#endif
+#endif
 
 	System_PostUIMessage(UIMessage::GAME_SELECTED, "");
 
@@ -1940,6 +1947,12 @@ static bool GPUIsBuffered() {
 ScreenRenderFlags EmuScreen::PreRender(ScreenRenderMode mode) {
 	// If a boot is in progress, update it.
 	ProcessGameBoot(gamePath_);
+#if PPSSPP_PLATFORM(SWITCH)
+	SwitchClocks_SetLoading(PSP_GetBootState() == BootState::Booting);
+#if !defined(__SWITCH2__)
+	SwitchClocks_SetHandheldGpuBoost(g_Config.bSwitchHandheldGpuBoost);
+#endif
+#endif
 
 	if (PSP_IsInited() && !ShouldRunEmulation(mode) && !Achievements::IsBlockingExecution()) {
 		// Paused under a screen on top, like the pause menu. A state loaded from there should be in

@@ -1060,6 +1060,10 @@ static constexpr ConfigSetting graphicsSettings[] = {
 	ConfigSetting("SwitchMakoScaler", SETTING(g_Config, bSwitchMakoScaler), false, CfgFlag::PER_GAME),
 	ConfigSetting("SwitchMakoScalerSharpness", SETTING(g_Config, iSwitchMakoScalerSharpness), 50, CfgFlag::PER_GAME),
 	ConfigSetting("SwitchMakoSMAA", SETTING(g_Config, bSwitchMakoSMAA), false, CfgFlag::PER_GAME),
+#if !defined(__SWITCH2__)
+	ConfigSetting("SwitchHandheldGpuBoost", SETTING(g_Config, bSwitchHandheldGpuBoost), false, CfgFlag::PER_GAME)
+		.Label(I18NCat::GRAPHICS, "Handheld GPU boost"),
+#endif
 #endif
 #ifdef _WIN32
 	ConfigSetting("D3D11Device", SETTING(g_Config, sD3D11Device), "", CfgFlag::DEFAULT)

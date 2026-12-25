@@ -446,6 +446,10 @@ void BuildGraphicsSettings(SettingsPage *page) {
 	if (g_Config.iGPUBackend == (int)GPUBackend::VULKAN || g_Config.iGPUBackend == (int)GPUBackend::DEKO3D) {
 		page->Link({I18NCat::GRAPHICS, "Frame Generation"}, I18NCat::GRAPHICS, &BuildSwitchFrameGenPage);
 	}
+#if !defined(__SWITCH2__)
+	page->Setting(&g_Config.bSwitchHandheldGpuBoost)
+		.Hint({I18NCat::GRAPHICS, "Handheld, the GPU runs at 460.8 MHz in place of 307.2 MHz. This costs battery."});
+#endif
 #endif
 
 	// Backends that don't allow a device choice will only expose one device.

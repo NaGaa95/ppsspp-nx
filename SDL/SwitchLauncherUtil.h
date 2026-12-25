@@ -208,8 +208,12 @@ inline const std::vector<std::string_view> &LauncherSettingKeys(std::string_view
 		  "RewindSnapshotInterval", "EnablePlugins", "CacheFullIsoInRam", "IOTimingMethod", "ForceLagSync2", "CPUCore"}},
 		{"Speed", {"AltSpeedPercent", "AltSpeedPercent2", "AnalogAltSpeedPercent"}},
 		{"Graphics",
-		 {"GraphicsBackend", "InternalResolution", "VerticalSync", ">DisplayLayout", "-", "FrameSkip", "AutoFrameSkip", "LimitFrameRateTo30",
-		  "TextureFiltering", "AnisotropyLevel", "MultiSampleLevel", ">Textures", ">GraphicsAdvanced"}},
+		 {"GraphicsBackend", "InternalResolution", "VerticalSync",
+#if !defined(__SWITCH2__)
+		  "SwitchHandheldGpuBoost",
+#endif
+		  ">DisplayLayout", "-", "FrameSkip", "AutoFrameSkip", "LimitFrameRateTo30", "TextureFiltering", "AnisotropyLevel", "MultiSampleLevel",
+		  ">Textures", ">GraphicsAdvanced"}},
 		{"GraphicsAdvanced",
 		 {">Performance", ">Shaders", "ReplaceTextures", "ReplacementTextureLoadSpeed", "Smart2DTexFiltering", "RenderDuplicateFrames",
 		  "LowLatencyPresent", "InflightFrames"}},
