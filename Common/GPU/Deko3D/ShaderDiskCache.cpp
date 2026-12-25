@@ -19,7 +19,12 @@ struct Record {
 	uint32_t magic, version, stage, arrays, textures, binarySize;
 	uint8_t sourceHash[20], binaryHash[20];
 };
-constexpr uint32_t kMagic = 0x434B4544, kVersion = 2;
+constexpr uint32_t kMagic = 0x434B4544;
+#if defined(__SWITCH2__)
+constexpr uint32_t kVersion = 2;
+#else
+constexpr uint32_t kVersion = 3;
+#endif
 constexpr uint32_t kMinBinary = 24, kMaxBinary = 2 * 1024 * 1024;
 
 bool Whole(const Record &record, size_t bytesAfter) {

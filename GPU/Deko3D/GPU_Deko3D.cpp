@@ -74,9 +74,9 @@ GPU_Deko3D::GPU_Deko3D(GraphicsContext *gfxCtx, Draw::DrawContext *draw) : GPUCo
 
 namespace {
 
-// Increase when the stored keys change meaning (Deko3DPipelineKey, the shader IDs, the formats).
 constexpr uint32_t DEKO3D_CACHE_MAGIC = 0x4F4B4544; // "DEKO"
-constexpr uint32_t DEKO3D_CACHE_VERSION = 5;
+// Increase the 5 when Deko3DPipelineKey changes meaning. The other one covers the shader IDs and the vertex formats.
+constexpr uint32_t DEKO3D_CACHE_VERSION = 5 << 16 | SHADER_CACHE_VERSION;
 
 struct Deko3DCacheHeader {
 	uint32_t magic;
