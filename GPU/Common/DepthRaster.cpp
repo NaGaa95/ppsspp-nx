@@ -102,6 +102,55 @@ enum class TriangleStat {
 
 constexpr int MIN_TWICE_TRI_AREA = 10;
 
+static inline float LargestLane(Vec4F32 v) {
+#if PPSSPP_ARCH(ARM64_NEON)
+	return vmaxvq_f32(v.v);
+#else
+	return std::max(std::max(v[0], v[1]), std::max(v[2], v[3]));
+#endif
+}
+
+static inline float SmallestLane(Vec4F32 v) {
+#if PPSSPP_ARCH(ARM64_NEON)
+	return vminvq_f32(v.v);
+#else
+	return std::min(std::min(v[0], v[1]), std::min(v[2], v[3]));
+#endif
+}
+
+// Writes the pixels of a group of four that are inside all edges (no sign bit set in signCalc).
+template<ZCompareMode compareMode, bool lowQ>
+static inline void DepthWriteGroup(uint16_t *ptr, int stride, Vec4S32 signCalc, Vec4F32 zs) {
+	Vec4U16 bufferValues = Vec4U16::Load(ptr);
+	Vec4U16 shortMaskInv = SignBits32ToMaskU16(signCalc);
+	// Now, the mask has 1111111 where we should preserve the contents of the depth buffer.
+
+	Vec4U16 shortZ = Vec4U16::FromVec4F32(zs);
+
+	// This switch is on a templated constant, so should collapse away.
+	Vec4U16 writeVal;
+	switch (compareMode) {
+	case ZCompareMode::Greater:
+		// To implement the greater/greater-than comparison, we can combine mask and max.
+		// Unfortunately there's no unsigned max on SSE2, it's synthesized by xoring 0x8000 on input and output.
+		// We use AndNot to zero out Z results, before doing Max with the buffer.
+		writeVal = shortZ.AndNot(shortMaskInv).Max(bufferValues);
+		break;
+	case ZCompareMode::Less:
+		// This time, we OR the mask and use .Min.
+		writeVal = (shortZ | shortMaskInv).Min(bufferValues);
+		break;
+	case ZCompareMode::Always:  // UNTESTED
+		// This could be replaced with a vblend operation.
+		writeVal = ((bufferValues & shortMaskInv) | shortZ.AndNot(shortMaskInv));
+		break;
+	}
+	writeVal.Store(ptr);
+	if (lowQ) {
+		writeVal.Store(ptr + stride);
+	}
+}
+
 // A mix of ideas from Intel's sample and ryg's rasterizer blog series.
 // Only the groups of four pixels from tileX1 to tileX2 (multiples of four) are written.
 template<ZCompareMode compareMode, bool lowQ>
@@ -197,14 +246,11 @@ void DepthRaster4Triangles(int stats[3], uint16_t *depthBuf, int stride, DepthSc
 
 		const int minYT = minY[t];
 		const int maxYT = maxY[t];
-		// The coarse edge bounds must not cross a signed edge-function overflow.
+		// Solving the edge functions for the ends of a row must not cross a signed overflow of theirs.
 		auto inGuard = [](int value) { return (u32)value + 4096U <= 8192U; };
-		const bool canSkip = skipEmptyBlocks && (u32)maxXT - (u32)startXT >= 28 &&
+		const bool solveRows = skipEmptyBlocks &&
 			inGuard(x0[t]) && inGuard(x1[t]) && inGuard(x2[t]) &&
 			inGuard(y0[t]) && inGuard(y1[t]) && inGuard(y2[t]);
-		const int maxAhead12 = canSkip ? std::max(stepX12[t] * 7, 0) : 0;
-		const int maxAhead20 = canSkip ? std::max(stepX20[t] * 7, 0) : 0;
-		const int maxAhead01 = canSkip ? std::max(stepX01[t] * 7, 0) : 0;
 
 		// Convert to wide registers.
 		Vec4S32 initialX = Vec4S32::Splat(minXT) + Vec4S32::LoadAligned(zero123);
@@ -235,6 +281,61 @@ void DepthRaster4Triangles(int stats[3], uint16_t *depthBuf, int stride, DepthSc
 		Vec4S32 oneStepY20 = Vec4S32::Splat(stepY20[t]);
 		Vec4S32 oneStepX01 = Vec4S32::Splat(stepX01[t]);
 		Vec4S32 oneStepY01 = Vec4S32::Splat(stepY01[t]);
+
+		if (solveRows) {
+			// Rasterize only the groups that each row can have pixels in. An edge that rises along the row gives the first
+			// one, an edge that falls the last. Both are rounded outwards, and the pixels tested as below.
+			alignas(16) float firstScale[4]{}, lastScale[4]{}, lastBias[4];
+			const int edgeStepX[3] = {stepX12[t], stepX20[t], stepX01[t]};
+			for (int e = 0; e < 4; ++e) {
+				lastBias[e] = 65536.0f;
+				if (e < 3 && edgeStepX[e] > 0) {
+					firstScale[e] = -1.0f / (float)edgeStepX[e];
+				} else if (e < 3 && edgeStepX[e] < 0) {
+					lastScale[e] = -1.0f / (float)edgeStepX[e];
+					lastBias[e] = 0.002f;
+				}
+			}
+			const Vec4F32 toFirst = Vec4F32::LoadAligned(firstScale);
+			const Vec4F32 toLast = Vec4F32::LoadAligned(lastScale), bias = Vec4F32::LoadAligned(lastBias);
+			// Of the four lanes, the first to get inside an edge that rises, or the last to leave one that falls.
+			alignas(16) const int edgeReach[4] = {
+				std::max(w0_row[0], w0_row[3]), std::max(w1_row[0], w1_row[3]), std::max(w2_row[0], w2_row[3]), 0};
+			alignas(16) const int edgeStepY[4] = {stepY12[t], stepY20[t], stepY01[t], 0};
+			Vec4S32 reach = Vec4S32::LoadAligned(edgeReach);
+			const Vec4S32 reachStep = Vec4S32::LoadAligned(edgeStepY);
+			const int lastGroup = (maxXT - startXT) >> 2;
+			for (int y = minYT; y <= maxYT; y += stepYSize, w0_row += oneStepY12, w1_row += oneStepY20, w2_row += oneStepY01, zrow += zdeltaY, reach += reachStep) {
+				const Vec4F32 at = Vec4F32FromS32(reach);
+				const int first = (int)(LargestLane(at * toFirst) + 0.998f);
+				const int last = std::min(lastGroup, (int)SmallestLane(at * toLast + bias));
+				if (first > last) {
+					continue;
+				}
+				Vec4S32 w0 = w0_row;
+				Vec4S32 w1 = w1_row;
+				Vec4S32 w2 = w2_row;
+				Vec4F32 zs = zrow;
+				// Depth isn't exact, so repeat the whole row's additions (and their rounding).
+				for (int step = 0; step < skippedGroups; ++step) {
+					zs += zdeltaX;
+				}
+				for (int step = 0; step < first; ++step, w0 += oneStepX12, w1 += oneStepX20, w2 += oneStepX01) {
+					zs += zdeltaX;
+				}
+				uint16_t *ptr = depthBuf + stride * y + startXT + first * 4;
+				for (int group = first; group <= last; ++group, ptr += 4, w0 += oneStepX12, w1 += oneStepX20, w2 += oneStepX01, zs += zdeltaX) {
+					const Vec4S32 signCalc = w0 | w1 | w2;
+					// Low quality copies the whole group to the next row, so one without a pixel inside is left out.
+					if (lowQ && !AnyZeroSignBit(signCalc)) {
+						continue;
+					}
+					DepthWriteGroup<compareMode, lowQ>(ptr, stride, signCalc, zs);
+				}
+			}
+			continue;
+		}
+
 		// Rasterize. The triangle is convex, so once a row has been entered and left, the rest of it is outside.
 		for (int y = minYT; y <= maxYT; y += stepYSize, w0_row += oneStepY12, w1_row += oneStepY20, w2_row += oneStepY01, zrow += zdeltaY) {
 			// Barycentric coordinates at start of row
@@ -259,54 +360,10 @@ void DepthRaster4Triangles(int stats[3], uint16_t *depthBuf, int stride, DepthSc
 					if (rowEntered) {
 						break;
 					}
-					if (canSkip && x + 28 <= maxXT) {
-						// Bound each lane over eight tiles. Different edges may reach their maxima at
-						// different X positions; this overestimates coverage and can only miss a skip.
-						const Vec4S32 coarse = (w0 + Vec4S32::Splat(maxAhead12)) |
-							(w1 + Vec4S32::Splat(maxAhead20)) | (w2 + Vec4S32::Splat(maxAhead01));
-						if (!AnyZeroSignBit(coarse)) {
-							w0 += oneStepX12.Shl<3>() - oneStepX12;
-							w1 += oneStepX20.Shl<3>() - oneStepX20;
-							w2 += oneStepX01.Shl<3>() - oneStepX01;
-							// Keep the original sequence of float additions, including rounding.
-							for (int step = 0; step < 7; ++step) {
-								zs += zdeltaX;
-							}
-							x += 28;  // The loop increment advances the eighth tile.
-						}
-					}
 					continue;
 				}
 				rowEntered = true;
-
-				Vec4U16 bufferValues = Vec4U16::Load(rowPtr + x);
-				Vec4U16 shortMaskInv = SignBits32ToMaskU16(signCalc);
-				// Now, the mask has 1111111 where we should preserve the contents of the depth buffer.
-
-				Vec4U16 shortZ = Vec4U16::FromVec4F32(zs);
-
-				// This switch is on a templated constant, so should collapse away.
-				Vec4U16 writeVal;
-				switch (compareMode) {
-				case ZCompareMode::Greater:
-					// To implement the greater/greater-than comparison, we can combine mask and max.
-					// Unfortunately there's no unsigned max on SSE2, it's synthesized by xoring 0x8000 on input and output.
-					// We use AndNot to zero out Z results, before doing Max with the buffer.
-					writeVal = shortZ.AndNot(shortMaskInv).Max(bufferValues);
-					break;
-				case ZCompareMode::Less:
-					// This time, we OR the mask and use .Min.
-					writeVal = (shortZ | shortMaskInv).Min(bufferValues);
-					break;
-				case ZCompareMode::Always:  // UNTESTED
-					// This could be replaced with a vblend operation.
-					writeVal = ((bufferValues & shortMaskInv) | shortZ.AndNot(shortMaskInv));
-					break;
-				}
-				writeVal.Store(rowPtr + x);
-				if (lowQ) {
-					writeVal.Store(rowPtr + stride + x);
-				}
+				DepthWriteGroup<compareMode, lowQ>(rowPtr + x, stride, signCalc, zs);
 			}
 		}
 	}
@@ -1036,14 +1093,20 @@ void DepthRasterWorker::WaitForTiles(u64 draw) {
 		return true;
 	};
 	if (!caughtUp()) {
+		waitingTiles_++;
 		tileProgress_.wait(lock, caughtUp);
+		waitingTiles_--;
 	}
 }
 
 void DepthRasterWorker::FinishDraw(int tile, u64 draws) {
+	bool waiting;
 	{
 		std::lock_guard<std::mutex> guard(mutex_);
 		tiles_[tile].drawsDone = draws;
+		waiting = waitingTiles_ != 0;
 	}
-	tileProgress_.notify_all();
+	if (waiting) {
+		tileProgress_.notify_all();
+	}
 }

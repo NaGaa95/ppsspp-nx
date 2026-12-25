@@ -163,6 +163,7 @@ private:
 	double rasterTime_ = 0.0;
 
 	bool quit_ = false;
+	int waitingTiles_ = 0;
 	std::mutex mutex_;
 	std::condition_variable work_;
 	std::condition_variable done_;
