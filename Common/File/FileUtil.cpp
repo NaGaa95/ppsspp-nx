@@ -268,6 +268,13 @@ FILE *OpenCFile(const Path &path, const char *mode) {
 #else
 	return _wfopen(path.ToWString().c_str(), ConvertUTF8ToWString(mode).c_str());
 #endif
+#elif PPSSPP_PLATFORM(SWITCH)
+	FILE *file = fopen(path.c_str(), mode);
+	if (file) {
+		// newlib's own buffer is 1 KiB, and each time it fills up is a request to the file system.
+		setvbuf(file, nullptr, _IOFBF, 64 * 1024);
+	}
+	return file;
 #else
 	return fopen(path.c_str(), mode);
 #endif

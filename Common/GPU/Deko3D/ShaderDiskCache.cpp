@@ -49,13 +49,33 @@ std::string Key(const uint8_t sourceHash[20]) {
 Deko3DShaderDiskCache::Deko3DShaderDiskCache(const Path &directory) : directory_(directory), pack_(directory / "shaders.pack") {
 	ReadPack();
 	moving_ = true;
-	mover_ = std::thread([this] { MoveShaderFiles(); });
+	writer_ = std::thread([this] { WriteThread(); });
 }
 
 Deko3DShaderDiskCache::~Deko3DShaderDiskCache() {
-	quit_ = true;
-	if (mover_.joinable()) {
-		mover_.join();
+	{
+		std::lock_guard<std::mutex> guard(mutex_);
+		quit_ = true;
+	}
+	wake_.notify_one();
+	writer_.join();
+}
+
+void Deko3DShaderDiskCache::WriteThread() {
+	SetCurrentThreadName("DekoShaderCache");
+	SetCurrentThreadAffinity(ThreadAffinityRole::IO);
+	MoveShaderFiles();
+	std::unique_lock<std::mutex> guard(mutex_);
+	while (true) {
+		wake_.wait(guard, [this] { return quit_ || !unwritten_.empty(); });
+		if (unwritten_.empty()) {
+			return;
+		}
+		const std::string records = std::move(unwritten_);
+		unwritten_.clear();
+		guard.unlock();
+		Append(records);
+		guard.lock();
 	}
 }
 
@@ -102,7 +122,6 @@ void Deko3DShaderDiskCache::ReadPack() {
 }
 
 bool Deko3DShaderDiskCache::Append(const std::string &records) {
-	std::lock_guard<std::mutex> guard(fileMutex_);
 	if (!File::CreateFullPath(directory_)) {
 		return false;
 	}
@@ -124,8 +143,6 @@ bool Deko3DShaderDiskCache::ReadShaderFile(const Path &path, std::string *record
 }
 
 void Deko3DShaderDiskCache::MoveShaderFiles() {
-	SetCurrentThreadName("DekoShaderCache");
-	SetCurrentThreadAffinity(ThreadAffinityRole::IO);
 	std::vector<File::FileInfo> files;
 	File::GetFilesInDir(directory_, &files, "dksh:tmp:");
 	std::string records;
@@ -229,6 +246,8 @@ void Deko3DShaderDiskCache::Add(const uint8_t sourceHash[20], uint32_t stage, co
 		entry.shader = shader;
 		memcpy(entry.binaryHash, record.binaryHash, 20);
 		entry.checked = true;
+		unwritten_.append((const char *)&record, sizeof(record));
+		unwritten_ += shader.binary;
 	}
-	Append(std::string((const char *)&record, sizeof(record)) + shader.binary);
+	wake_.notify_one();
 }

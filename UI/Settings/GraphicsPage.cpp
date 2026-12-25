@@ -68,12 +68,11 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 	const bool isDeko = g_Config.iGPUBackend == (int)GPUBackend::DEKO3D;
 	const bool inGame = PSP_IsInited();
 	const bool lsfgPrepared = SwitchLSFG_IsPrepared();
+	// (looks for a file, so not in the functions below, which run each frame)
 	const bool installed = SwitchLSFG_DllInstalled();
 	const bool fixedMode = g_Config.iSwitchFrameGenerationMode == 0;
-	const auto lsfgLiveEditable = [inGame, lsfgPrepared, isDeko] {
-		if (!inGame)
-			return SwitchLSFG_DllInstalled();
-		return (isDeko || lsfgPrepared) && SwitchLSFG_DllInstalled();
+	const auto lsfgLiveEditable = [installed, inGame, lsfgPrepared, isDeko] {
+		return installed && (!inGame || isDeko || lsfgPrepared);
 	};
 	const auto lsfgActiveOrOn = [inGame] {
 		return inGame ? SwitchLSFG_IsEnabled() : g_Config.bSwitchFrameGeneration;
@@ -96,11 +95,9 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 			if (host)
 				host->RecreatePageViews();
 		})
-		.EnabledFunc([inGame, isDeko, lsfgPrepared] {
-			if (!inGame)
-				return SwitchLSFG_DllInstalled();
-			if (!SwitchLSFG_DllInstalled())
-				return false;
+		.EnabledFunc([installed, inGame, isDeko, lsfgPrepared] {
+			if (!inGame || !installed)
+				return installed;
 			return isDeko ? (SwitchLSFG_IsEnabled() || SwitchLSFG_IsAvailable() || lsfgPrepared)
 						  : (lsfgPrepared && (SwitchLSFG_IsEnabled() || SwitchLSFG_IsAvailable()));
 		})
@@ -199,11 +196,7 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 #if defined(__SWITCH2__)
 	page->Bool(&g_Config.bSwitchFrameGenerationFp16, "Half-precision (FP16)")
 		.Visible(lsfgShown)
-		.EnabledFunc([inGame, isDeko, lsfgActiveOrOn] {
-			if (!lsfgActiveOrOn())
-				return false;
-			return isDeko ? SwitchLSFG_DllInstalled() : (!inGame && SwitchLSFG_DllInstalled());
-		})
+		.EnabledFunc([installed, inGame, isDeko, lsfgActiveOrOn] { return installed && (isDeko || !inGame) && lsfgActiveOrOn(); })
 		.Hint(SettingText::Raw("Switch 2 only. Uses FP16 compute shaders with automatic FP32 fallback."));
 
 	page->Bool(&g_Config.bSwitchFrameGeneration120Hz, "120 Hz Docked Mode")

@@ -651,7 +651,8 @@ View *ButtonHints(std::vector<ButtonHint> hints) {
 class GameConfigSelector final : public Clickable {
 public:
 	GameConfigSelector(ScreenManager *screenManager, const Path &gamePath)
-		: Clickable(new LinearLayoutParams(WRAP_CONTENT, 52.0f)), screenManager_(screenManager), gamePath_(gamePath) {
+		: Clickable(new LinearLayoutParams(WRAP_CONTENT, 52.0f)), screenManager_(screenManager), gamePath_(gamePath),
+		  gameSpecific_(g_Config.HasGameConfig(g_paramSFO.GetDiscID())) {
 		labels_[0] = Text("This game");
 		labels_[1] = Text("All games");
 	}
@@ -687,7 +688,7 @@ public:
 		if (HasFocus()) {
 			DrawFocusRing(dc, bounds_, radius);
 		}
-		const int selected = IsGameSpecific() ? 0 : 1;
+		const int selected = gameSpecific_ ? 0 : 1;
 		middle_ = bounds_.x + INSET + LabelWidth(dc, 0);
 		for (int i = 0; i < 2; i++) {
 			const Bounds label(i == 0 ? bounds_.x + INSET : middle_, bounds_.y + INSET, LabelWidth(dc, i), bounds_.h - INSET * 2.0f);
@@ -698,12 +699,10 @@ public:
 		}
 	}
 
-	std::string DescribeText() const override { return labels_[IsGameSpecific() ? 0 : 1]; }
+	std::string DescribeText() const override { return labels_[gameSpecific_ ? 0 : 1]; }
 
 private:
 	static constexpr float INSET = 5.0f;
-
-	static bool IsGameSpecific() { return g_Config.HasGameConfig(g_paramSFO.GetDiscID()); }
 
 	float LabelWidth(const UIContext &dc, int index) const {
 		float w, h;
@@ -712,12 +711,12 @@ private:
 	}
 
 	void ClickInternal() override {
-		Choose(touching_ ? touchX_ < middle_ : !IsGameSpecific());
+		Choose(touching_ ? touchX_ < middle_ : !gameSpecific_);
 	}
 
 	void Choose(bool gameSpecific) {
 		std::shared_ptr<GameInfo> info = g_gameInfoCache->GetInfo(nullptr, gamePath_, GameInfoFlags::PARAM_SFO);
-		if (gameSpecific == IsGameSpecific() || !info->Ready(GameInfoFlags::PARAM_SFO)) {
+		if (gameSpecific == gameSpecific_ || !info->Ready(GameInfoFlags::PARAM_SFO)) {
 			return;
 		}
 		PlayUISound(UISound::CONFIRM);
@@ -748,6 +747,7 @@ private:
 
 	ScreenManager *screenManager_;
 	Path gamePath_;
+	const bool gameSpecific_;  // (looks for a file; the views are made again when it changes)
 	std::string labels_[2];
 	float middle_ = 0.0f;
 	float touchX_ = 0.0f;

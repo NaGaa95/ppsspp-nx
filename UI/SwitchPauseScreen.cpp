@@ -491,7 +491,7 @@ void GamePauseScreen::CreateStatesPage() {
 			SaveState::UndoLastSave(saveStatePrefix_);
 			RecreateViews();
 		});
-		add("I_QM_UNDO", pa->T("Undo last load"), [this] { return SaveState::HasUndoLoad(saveStatePrefix_); }, [this] {
+		add("I_QM_UNDO", pa->T("Undo last load"), [canUndo = SaveState::HasUndoLoad(saveStatePrefix_)] { return canUndo; }, [this] {
 			CloseAfterStateLoad([this](SaveState::Callback callback) {
 				SaveState::UndoLoad(saveStatePrefix_, callback);
 			});

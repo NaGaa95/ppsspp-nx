@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -34,14 +35,18 @@ private:
 	};
 
 	void ReadPack();
+	// All writing is on a thread of its own: opening the file on the SD card takes longer than a frame has to spare.
+	void WriteThread();
 	bool Append(const std::string &records);
-	// Shaders an earlier version kept as a file each: into the one file, on a thread, then deleted.
+	// Shaders an earlier version kept as a file each: into the one file, then deleted.
 	void MoveShaderFiles();
 	bool ReadShaderFile(const Path &path, std::string *record) const;
 
 	const Path directory_, pack_;
-	std::mutex mutex_, fileMutex_;
+	std::mutex mutex_;
 	std::unordered_map<std::string, Entry> shaders_;
-	std::thread mover_;
+	std::string unwritten_;
+	std::condition_variable wake_;
+	std::thread writer_;
 	std::atomic<bool> moving_{false}, quit_{false};
 };
