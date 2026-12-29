@@ -198,7 +198,7 @@ option(LIBRETRO "Set to ON to generate the libretro target" OFF)
 option(USE_LIBNX "Set to ON to build for Switch(libnx)" OFF)
 # Nintendo Switch 2 (scripts/build-switch2.sh): the USE_LIBNX build with libounce's toolchain, drako3d, uam2rt and
 # kaiHEN's JIT. kaiHEN cannot map memory twice, so the PSP address space is one flat allocation (NO_MMAP +
-# MASKED_PSP_MEMORY). No USB host, SaltyNX or forwarders.
+# MASKED_PSP_MEMORY). No SaltyNX or forwarders.
 if(USE_LIBNX AND NINTENDO_SWITCH2)
 	set(PPSSPP_SWITCH2 ON)
 	message(STATUS "Building for Nintendo Switch 2 (libounce, drako3d, uam2rt, kaiHEN JIT)")
@@ -212,7 +212,7 @@ if(USE_LIBNX AND NINTENDO_SWITCH2)
 	link_directories("${DEVKITPRO}/portlibs/switch/lib")
 	# nx2_platform.c and the link wraps it needs (see nx2_platform.h).
 	add_link_options("-Wl,--wrap=hidInitializeKeyboard" "-Wl,--wrap=hidInitializeMouse"
-		"-Wl,--wrap=hidInitializeTouchScreen" "-Wl,--wrap=__syscall_thread_create" "-Wl,--wrap=smGetServiceWrapper")
+		"-Wl,--wrap=hidInitializeTouchScreen" "-Wl,--wrap=__syscall_thread_create")
 else()
 	set(PPSSPP_SWITCH2 OFF)
 endif()
@@ -287,8 +287,12 @@ if(USE_LIBNX)
 	target_compile_options(smb2 PRIVATE -UNEED_WRITEV)
 endif()
 
-# USB drives (libusbhsfs): Switch only (kaiHEN never answers usb:hs).
-if(USE_LIBNX AND NOT PPSSPP_SWITCH2)
+# USB drives (libusbhsfs). The Switch 2 has another version of usb:hs.
+if(PPSSPP_SWITCH2)
+	set(USBHS2_GUARD_FILE "sdmc:/switch/ppsspp-nx/.usb_init")
+	include("${CMAKE_SOURCE_DIR}/dist/switch/libusbhsfs/switch2/UsbHsFs.cmake")
+	usbhsfs_switch2_fetch()
+elseif(USE_LIBNX)
 	set(USBHSFS_GPL OFF CACHE BOOL "" FORCE)
 	set(USBHSFS_NTFS ON CACHE BOOL "" FORCE)
 	set(USBHSFS_EXT4 OFF CACHE BOOL "" FORCE)
@@ -1227,13 +1231,12 @@ else()
 		find_package(PkgConfig REQUIRED)
 		pkg_check_modules(SWITCH_TEXT REQUIRED IMPORTED_TARGET freetype2 harfbuzz fribidi)
 		list(APPEND targetExtraLibs PkgConfig::SWITCH_TEXT)
-		list(APPEND targetExtraLibs SwitchLsfgBackend SwitchCurl smb2)
+		list(APPEND targetExtraLibs SwitchLsfgBackend SwitchCurl smb2 libusbhsfs)
 		if(PPSSPP_SWITCH2)
 			# kaiHEN's JIT provider (libounce's jit* functions reference it weakly).
 			list(APPEND targetExtraLibs kaihen)
 		else()
 			list(APPEND targetExtra UI/SwitchForwarderInstaller.h UI/SwitchForwarderInstaller.cpp UI/SwitchForwarderStructs.h)
-			list(APPEND targetExtraLibs libusbhsfs)
 		endif()
 	endif()
 	if(SDL_TTF_LIB_TARGET)

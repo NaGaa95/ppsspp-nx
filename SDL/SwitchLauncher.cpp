@@ -4922,7 +4922,7 @@ Path Launcher::StorageLocation(bool manage) {
 			}
 			if (selected > 0 && selected <= (int)usb.size()) {
 				const auto location = usb[selected - 1];
-				if (Ask("Safely eject USB?", location.label)) {
+				if (SwitchStorage::CanEjectUsb && Ask("Safely eject USB?", location.label)) {
 					std::string error;
 					if (!SwitchStorage::SafelyEjectUsb(location.id, &error)) {
 						Message("Could not eject USB", Tr(error));

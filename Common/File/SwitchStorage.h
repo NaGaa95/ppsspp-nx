@@ -44,6 +44,12 @@ using UsbStatusCallback = void (*)(void* userData);
 bool InitializeUsb(std::string* error = nullptr);
 void SetUsbStatusCallback(UsbStatusCallback callback, void* userData = nullptr);
 std::string ResolveUsbPath(const std::string& id);
+// A drive of the Switch 2 can't be ejected: it can be unplugged as soon as nothing is written to it.
+#ifdef __SWITCH2__
+inline constexpr bool CanEjectUsb = false;
+#else
+inline constexpr bool CanEjectUsb = true;
+#endif
 bool SafelyEjectUsb(const std::string& id, std::string* error = nullptr);
 // Connects a share as ppssmb_<id>:/. A connection that drops is made again in the background, and open files go on being read.
 bool MountSmb(const SmbShare& share, std::string* error = nullptr,
