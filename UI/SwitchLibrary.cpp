@@ -459,6 +459,10 @@ std::string DescribeSource(const Source &source) {
 }
 
 bool AddSource(const Path &path) {
+	return ReplaceSource(SIZE_MAX, path);
+}
+
+bool ReplaceSource(size_t index, const Path &path) {
 	Source source = MakeSource(path.ToString(), GetSmbShares());
 	std::lock_guard<std::mutex> lock(s_mutex);
 	auto same = [&](const Source &other) {
@@ -466,11 +470,23 @@ bool AddSource(const Path &path) {
 	};
 	if (std::any_of(s_sources.begin(), s_sources.end(), same))
 		return false;
-	s_sources.push_back(std::move(source));
+	if (index < s_sources.size())
+		s_sources[index] = std::move(source);
+	else
+		s_sources.push_back(std::move(source));
 	SaveConfigLocked();
 	s_scanNew = true;
 	s_condition.notify_one();
 	return true;
+}
+
+void MoveSource(size_t index, int offset) {
+	std::lock_guard<std::mutex> lock(s_mutex);
+	const size_t target = index + offset;
+	if (index >= s_sources.size() || target >= s_sources.size())
+		return;
+	std::swap(s_sources[index], s_sources[target]);
+	SaveConfigLocked();
 }
 
 void RemoveSource(size_t index) {

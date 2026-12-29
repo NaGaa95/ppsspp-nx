@@ -35,7 +35,10 @@ std::vector<Source> GetSources();
 // Empty when its drive is not plugged in.
 std::string ResolveSource(const Source &source);
 std::string DescribeSource(const Source &source);
+// False when the folder is in the library already.
 bool AddSource(const Path &path);
+bool ReplaceSource(size_t index, const Path &path);
+void MoveSource(size_t index, int offset);
 void RemoveSource(size_t index);
 
 std::vector<SwitchStorage::SmbShare> GetSmbShares();

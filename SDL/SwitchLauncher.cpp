@@ -492,7 +492,7 @@ struct Row {
 		: Row(labelText, state.value, std::move(action), std::move(restore), active, std::move(help)) {
 		stepped = true;
 	}
-	bool OpensPage() const { return value == ">" || value == "+"; }
+	bool OpensPage() const { return opens || value == ">" || value == "+"; }
 	bool HasInfo() const { return !button && (!description.empty() || !OpensPage()); }
 	std::string label;
 	std::string value;
@@ -506,6 +506,8 @@ struct Row {
 	// The first of a new group of rows.
 	bool group = false;
 	const char *icon = nullptr;
+	// Has the arrow of a row that opens a page, beside its value.
+	bool opens = false;
 	// Drawn as a wide button below the other rows, with its value under it. Only the last row can be one.
 	bool button = false;
 };
@@ -838,7 +840,9 @@ private:
 	void Updates();
 	void LibrarySettings();
 	bool ConnectShare(const SwitchStorage::SmbShare &share);
-	Path StorageLocation(bool manage = false);
+	void GameFolders();
+	void NetworkShares();
+	Path StorageLocation(std::string_view title);
 	void ToggleGameFolder(const Path &directory);
 	bool Number(UiText title, float *value, float minimum, float maximum, float step, float defaultValue,
 				const std::function<std::string(float)> &format = {});
@@ -4144,7 +4148,7 @@ int Launcher::Rows(UiText rawtitle, const std::function<std::vector<Row>()> &bui
 				Symbol("I_QM_NEXT", right - 7, middle, 22, valueColor);
 				right -= 24;
 			}
-			if (!row.toggle && !row.stepped && !row.OpensPage() && !row.value.empty()) {
+			if (!row.toggle && !row.stepped && (row.opens || !row.OpensPage()) && !row.value.empty()) {
 				const float width = std::min(TextWidth(row.value, textSize) + 2, listWidth * .55f);
 				Line({right - width, y, width, rowHeight}, row.value, textSize, valueColor, 1, selected);
 				right -= width + 20;
@@ -4888,78 +4892,38 @@ bool Launcher::ConnectShare(const SwitchStorage::SmbShare &share) {
 	return connected;
 }
 
-Path Launcher::StorageLocation(bool manage) {
+Path Launcher::StorageLocation(std::string_view title) {
 	while (Frame()) {
 		SwitchStorage::InitializeUsb();
 		std::vector<SwitchStorage::Location> usb;
 		std::vector<SwitchStorage::SmbShare> shares;
-		std::vector<SwitchLibrary::Source> folders;
 		auto refresh = [&] {
 			usb = SwitchStorage::ListUsbLocations();
 			shares = SwitchLibrary::GetSmbShares();
-			if (manage) {
-				folders = SwitchLibrary::GetSources();
-			}
 			return usb.size() + shares.size();
 		};
-		const size_t locations = refresh(), folderCount = folders.size();
-		const int addShare = (int)locations + 1, addFolder = addShare + 1 + (int)folders.size();
+		const size_t locations = refresh();
 		bool changed = false;
 		RowPage page;
 		page.horizontalChanges = false;
-		page.hints = "A  Open        X  Actions        B  Back";
-		if (manage) {
-			page.sectionStart = addShare + 1;
-			page.firstSection = "Storage locations";
-			page.secondSection = "Game folders";
-		}
-		// The sections are fixed while the page is open.
+		page.hints = SwitchStorage::CanEjectUsb && !usb.empty() ? "A  Open        X  Actions        B  Back" : "A  Open        B  Back";
+		// The rows are fixed while the page is open.
 		page.close = [&] { return changed; };
 		page.input = [&](int selected, const SDL_Event &event) {
-			if (!Button(event, SDL_GAMEPAD_BUTTON_NORTH, SDLK_X)) {
+			if (!SwitchStorage::CanEjectUsb || !Button(event, SDL_GAMEPAD_BUTTON_NORTH, SDLK_X) || selected < 1 || selected > (int)usb.size()) {
 				return false;
 			}
-			if (selected > 0 && selected <= (int)usb.size()) {
-				const auto location = usb[selected - 1];
-				if (SwitchStorage::CanEjectUsb && Ask("Safely eject USB?", location.label)) {
-					std::string error;
-					if (!SwitchStorage::SafelyEjectUsb(location.id, &error)) {
-						Message("Could not eject USB", Tr(error));
-					}
-				}
-			} else if (selected > (int)usb.size() && selected < addShare) {
-				const auto share = shares[selected - usb.size() - 1];
-				const int action =
-					Choose(share.name, {std::string(Tr("Edit")), std::string(Tr("Disconnect")), std::string(Tr("Remove"))}, -1);
-				if (action == 0) {
-					EditShare(share);
-				} else if (action == 1) {
-					SwitchStorage::UnmountSmb(share.id);
-				} else if (action == 2 && Ask("Remove share?", share.name)) {
-					SwitchLibrary::RemoveSmbShare(share.id);
-				}
-			} else if (selected > addShare && selected < addFolder) {
-				const int index = selected - addShare - 1;
-				const int action = Choose("Game folder", {std::string(Tr("Change folder")), std::string(Tr("Remove from library"))}, -1);
-				if (action == 0) {
-					const std::string path = Browse(Path(SwitchLibrary::ResolveSource(folders[index])), true);
-					if (!path.empty()) {
-						if (SwitchLibrary::AddSource(Path(path))) {
-							SwitchLibrary::RemoveSource(index);
-						} else {
-							Message("Game folder", "This folder is already in the library.");
-						}
-					}
-				} else if (action == 1 && Ask("Remove game folder?", "Files remain on storage")) {
-					SwitchLibrary::RemoveSource(index);
-				}
+			const auto location = usb[selected - 1];
+			std::string error;
+			if (Ask("Safely eject USB?", location.label) && !SwitchStorage::SafelyEjectUsb(location.id, &error)) {
+				Message("Could not eject USB", Tr(error));
 			}
 			return true;
 		};
 		const int selected = Rows(
-			manage ? "File manager" : "Storage locations",
+			title,
 			[&] {
-				changed = refresh() != locations || folders.size() != folderCount;
+				changed = refresh() != locations;
 				std::vector<Row> rows;
 				auto add = [&](const char *icon, Row row) {
 					row.icon = icon;
@@ -4972,13 +4936,8 @@ Path Launcher::StorageLocation(bool manage) {
 				for (const auto &share : shares) {
 					add("I_QM_NETWORK", {share.name, SwitchStorage::IsSmbMounted(share.id) ? "SMB" : "Disconnected"});
 				}
-				add("I_QM_PLUS", {"Add SMB share", ">"});
-				if (manage) {
-					for (const auto &folder : folders) {
-						add("I_QM_FOLDER", {SwitchLibrary::DescribeSource(folder), ">"});
-					}
-					add("I_QM_PLUS", {"Add game folder", ">"});
-				}
+				add("I_QM_SETTINGS", {"SMB network shares", ">"});
+				rows.back().group = true;
 				return rows;
 			},
 			-1, page);
@@ -4994,41 +4953,114 @@ Path Launcher::StorageLocation(bool manage) {
 		if (selected <= (int)usb.size()) {
 			return Path(usb[selected - 1].path);
 		}
-		if (selected < addShare) {
-			const auto &share = shares[selected - usb.size() - 1];
-			if (!ConnectShare(share)) {
-				continue;
-			}
-			return Path(SwitchStorage::SmbBrowsePath(share));
+		if (selected > (int)locations) {
+			NetworkShares();
+			continue;
 		}
-		if (selected == addShare) {
-			EditShare({});
-		} else if (selected == addFolder) {
-			const std::string path = Browse(Path(), true);
-			if (!path.empty() && !SwitchLibrary::AddSource(Path(path))) {
-				Message("Game folder", "This folder is already in the library.");
-			}
-		} else {
-			const auto &folder = folders[selected - addShare - 1];
-			const auto share = std::find_if(shares.begin(), shares.end(), [&](const auto &item) { return item.id == folder.id; });
-			if (share != shares.end() && !ConnectShare(*share)) {
-				continue;
-			}
-			const std::string path = SwitchLibrary::ResolveSource(folder);
-			if (!path.empty()) {
-				return Path(path);
-			}
-			Message("Could not connect", "USB drive is not connected");
+		const auto &share = shares[selected - usb.size() - 1];
+		if (ConnectShare(share)) {
+			return Path(SwitchStorage::SmbBrowsePath(share));
 		}
 	}
 	return {};
+}
+
+void Launcher::GameFolders() {
+	auto choose = [this](size_t index, const Path &start) {
+		const std::string path = Browse(start, true);
+		if (!path.empty() && !SwitchLibrary::ReplaceSource(index, Path(path))) {
+			Message("Game folder", "This folder is already in the library.");
+		}
+	};
+	RowPage page;
+	page.hints = "A  Select        B  Back";
+	Rows("Game folders", [&] {
+		std::vector<Row> rows{{"Add game folder", "", [choose](int) { choose(SIZE_MAX, Path()); }}};
+		rows[0].icon = "I_QM_PLUS";
+		const auto folders = SwitchLibrary::GetSources();
+		for (size_t i = 0; i < folders.size(); ++i) {
+			const std::string name = SwitchLibrary::DescribeSource(folders[i]);
+			rows.push_back({name, ">", [this, choose, i, name, folder = folders[i]](int) {
+								switch (Choose("Game folder", {std::string(Tr("Change folder")), std::string(Tr("Move Up")),
+															   std::string(Tr("Move Down")), std::string(Tr("Remove"))},
+											   -1)) {
+								case 0:
+									choose(i, Path(SwitchLibrary::ResolveSource(folder)));
+									break;
+								case 1:
+									SwitchLibrary::MoveSource(i, -1);
+									break;
+								case 2:
+									SwitchLibrary::MoveSource(i, 1);
+									break;
+								case 3:
+									if (Ask("Remove game folder?", name + "\n\n" + std::string(Tr("Files remain on storage")))) {
+										SwitchLibrary::RemoveSource(i);
+									}
+									break;
+								}
+							}});
+			rows.back().icon = "I_QM_FOLDER";
+			rows.back().group = i == 0;
+		}
+		return rows;
+	}, -1, page);
+}
+
+void Launcher::NetworkShares() {
+	RowPage page;
+	page.hints = "A  Select        B  Back";
+	Rows("SMB network shares", [&] {
+		std::vector<Row> rows{{"Add SMB share", "", [this](int) { EditShare({}); }}};
+		rows[0].icon = "I_QM_PLUS";
+		for (const auto &share : SwitchLibrary::GetSmbShares()) {
+			const bool connected = SwitchStorage::IsSmbMounted(share.id);
+			const std::string address = "smb://" + share.server + "/" + share.share + (share.path.empty() ? "" : "/" + share.path);
+			rows.push_back({share.name + "  -  " + address,
+							connected ? std::string(Tr("Connected")) : std::string(Tr("Disconnected")) + (share.autoMount ? " - auto" : ""),
+							[this, share, connected](int) {
+								switch (Choose(share.name, {std::string(Tr(connected ? "Disconnect" : "Connect")), std::string(Tr("Edit")),
+															std::string(Tr("Connect at startup")) + ": " + std::string(Tr(share.autoMount ? "On" : "Off")),
+															std::string(Tr("Remove"))},
+											   -1)) {
+								case 0:
+									if (connected) {
+										SwitchStorage::UnmountSmb(share.id);
+									} else {
+										ConnectShare(share);
+									}
+									break;
+								case 1:
+									EditShare(share);
+									break;
+								case 2: {
+									auto changed = share;
+									changed.autoMount = !changed.autoMount;
+									SwitchLibrary::SaveSmbShare(changed);
+									break;
+								}
+								case 3:
+									if (Ask("Remove share?", share.name)) {
+										SwitchLibrary::RemoveSmbShare(share.id);
+									}
+									break;
+								}
+							}});
+			rows.back().icon = "I_QM_NETWORK";
+			rows.back().group = rows.size() == 2;
+			if (connected) {
+				rows.back().valueColor = SdlColor(SwitchUI::GOOD);
+			}
+		}
+		return rows;
+	}, -1, page);
 }
 
 std::string Launcher::Browse(Path directory, bool folder, bool images, bool manage) {
 	const Restore rail(rail_, nullptr);
 	while (Frame()) {
 		if (directory.empty()) {
-			directory = StorageLocation(manage);
+			directory = StorageLocation(manage ? "File manager" : "Storage locations");
 			if (directory.empty()) {
 				return {};
 			}
@@ -5772,12 +5804,21 @@ void Launcher::Appearance() {
 
 void Launcher::LibrarySettings() {
 	Rows("Library & storage", [&] {
-		return std::vector<Row>{
-			{"File manager", ">", [&](int) { FileManager(Path()); }},
-			{"Savedata manager", ">", [&](int) { Savedata(); }},
-			{"Installed PSP games", ">", [&](int) { FileManager(GetSysDirectory(DIRECTORY_GAME)); }},
-			{"Download missing covers", ">", [&](int) { BatchCovers(); }},
+		std::vector<Row> rows;
+		auto add = [&](const char *icon, UiText label, const std::string &value, std::function<void(int)> open) {
+			rows.push_back({label, value, std::move(open)});
+			rows.back().icon = icon;
+			rows.back().opens = true;
 		};
+		const auto shares = SwitchLibrary::GetSmbShares();
+		const auto connected = std::count_if(shares.begin(), shares.end(), [](const auto &share) { return SwitchStorage::IsSmbMounted(share.id); });
+		add("I_QM_FOLDER", "Game folders", std::to_string(SwitchLibrary::GetSources().size()), [&](int) { GameFolders(); });
+		add("I_QM_FILE", "File manager", "SD / USB / SMB", [&](int) { FileManager(Path()); });
+		add("I_QM_NETWORK", "SMB network shares", StringFromFormat("%d / %d", (int)connected, (int)shares.size()), [&](int) { NetworkShares(); });
+		add("I_QM_SAVE", "Savedata manager", "", [&](int) { Savedata(); });
+		add("I_QM_PSP", "Installed PSP games", "", [&](int) { FileManager(GetSysDirectory(DIRECTORY_GAME)); });
+		add("I_QM_DOWNLOAD", "Download missing covers", "SteamGridDB", [&](int) { BatchCovers(); });
+		return rows;
 	});
 }
 
@@ -7343,36 +7384,44 @@ void Launcher::EditShare(SwitchStorage::SmbShare share) {
 	if (share.id.empty()) {
 		share.id = StringFromFormat("share_%08x", (unsigned)SDL_GetTicks());
 	}
-	Rows("SMB share", [&] {
-		return std::vector<Row>{
-			{"Name", share.name, [&](int) { Prompt("Share name", &share.name); }},
-			{"Server", share.server, [&](int) { Prompt("Server address", &share.server); }},
-			{"Share", share.share, [&](int) { Prompt("SMB share name", &share.share); }},
-			{"Subfolder", share.path, [&](int) { Prompt("Subfolder", &share.path); }},
-			{"Username", share.user, [&](int) { Prompt("Username", &share.user); }},
-			{"Password", share.password.empty() ? "Not set" : "Configured", [&](int) { Prompt("Password", &share.password, true); }},
-			{"Domain", share.domain, [&](int) { Prompt("Domain", &share.domain); }},
-			{"Connect at startup", Toggle{share.autoMount}, [&](int) { share.autoMount = !share.autoMount; }},
-			{"Save share", ">",
-			 [&](int) {
-				 std::string error;
-				 if (!SwitchLibrary::SaveSmbShare(share, &error)) {
-					 Message("Could not save share", Tr(error));
-				 } else {
-					 Message("Share saved", share.name);
-				 }
-			 }},
-			{"Test connection", ">",
-			 [&](int) {
-				 std::string error;
-				 bool ok = false;
-				 if (SwitchLibrary::SaveSmbShare(share, &error)) {
-					 Busy("Connecting to SMB", [&](const auto &cancel) { ok = SwitchStorage::MountSmb(share, &error, &cancel); });
-				 }
-				 Message(ok ? "Connected" : "Could not connect", ok ? std::string_view(share.name) : Tr(error));
-			 }},
-		};
-	});
+	const auto shown = [](const std::string &value) { return value.empty() ? std::string("Not set") : value; };
+	while (Frame()) {
+		const int selected = Rows("SMB share", [&] {
+			return std::vector<Row>{
+				{"Name", share.name, [&](int) { Prompt("Share name", &share.name); }},
+				{"Server", shown(share.server), [&](int) { Prompt("Server address", &share.server); }},
+				// The share, and a folder in it if one is wanted.
+				{"Shared folder", shown(share.share + (share.path.empty() ? "" : "/" + share.path)),
+				 [&](int) {
+					 std::string folder = share.share + (share.path.empty() ? "" : "/" + share.path);
+					 if (Prompt("Shared folder", &folder)) {
+						 std::vector<std::string> parts;
+						 SplitString(ReplaceAll(folder, "\\", "/"), '/', parts, true);
+						 share.share = parts.empty() ? "" : parts[0];
+						 share.path.clear();
+						 for (size_t i = 1; i < parts.size(); ++i) {
+							 share.path += (i > 1 ? "/" : "") + parts[i];
+						 }
+					 }
+				 }},
+				{"Username", shown(share.user), [&](int) { Prompt("Username", &share.user); }},
+				{"Password", share.password.empty() ? "Not set" : "Configured", [&](int) { Prompt("Password", &share.password, true); }},
+				{"Domain", shown(share.domain), [&](int) { Prompt("Domain", &share.domain); }},
+				{"Connect at startup", Toggle{share.autoMount}, [&](int) { share.autoMount = !share.autoMount; }},
+				// Not an action: it ends the page.
+				{"Save share", ">"},
+			};
+		});
+		if (selected < 0) {
+			return;
+		}
+		std::string error;
+		if (SwitchLibrary::SaveSmbShare(share, &error)) {
+			ConnectShare(share);
+			return;
+		}
+		Message("Could not save share", Tr(error));
+	}
 }
 
 void Launcher::BatchCovers() {
