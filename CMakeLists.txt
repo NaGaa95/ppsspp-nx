@@ -427,7 +427,7 @@ if(ANDROID)
 endif()
 
 # naett wraps a native HTTPS implementation per platform: WinHTTP on Windows, the Java
-# APIs on Android, NSURLSession on macOS, and libcurl elsewhere.
+# APIs on Android, NSURLSession on Apple platforms, and libcurl elsewhere.
 if(USE_LIBNX)
 	set(PPSSPP_SWITCH_RELEASE_VERSION "1.2.2" CACHE STRING "PPSSPP Switch release version")
 	add_compile_definitions(PPSSPP_SWITCH_RELEASE_VERSION="${PPSSPP_SWITCH_RELEASE_VERSION}")
@@ -444,7 +444,7 @@ if(USE_LIBNX)
 		"${SWITCH_MBEDTLS_LIBRARY}"
 		"${SWITCH_MBEDX509_LIBRARY}"
 		"${SWITCH_MBEDCRYPTO_LIBRARY}")
-elseif(WIN32 OR ANDROID OR (APPLE AND NOT IOS))
+elseif(WIN32 OR ANDROID OR APPLE)
 	# Nothing to do, these need no external library.
 elseif(UNIX AND NOT APPLE AND NOT LIBRETRO)
 	# We only need the curl headers at build time - libcurl itself is loaded with dlopen
@@ -1603,7 +1603,7 @@ if(HEADLESS)
 		target_link_libraries(PPSSPPHeadless ${FONTCONFIG_LIB_TARGET})
 	endif()
 	if(WIN32)
-		target_link_libraries(PPSSPPHeadless d2d1 dwrite d3d11 mfuuid comctl32)
+		target_link_libraries(PPSSPPHeadless d2d1 dwrite d3d11 mfuuid comctl32 uiautomationcore)
 	endif()
 	setup_target_project(PPSSPPHeadless headless)
 endif()
@@ -1626,6 +1626,7 @@ if(UNITTEST)
 		unittest/TestVertexJit.h
 		unittest/TestVFS.cpp
 		unittest/TestZipSlip.cpp
+		unittest/TestAchievements.cpp
 		unittest/TestPS1Eboot.cpp
 		unittest/TestLzrc.cpp
 		unittest/TestKirk.cpp
@@ -1658,6 +1659,10 @@ if(UNITTEST)
 		target_sources(PPSSPPUnitTest PRIVATE
 			Windows/CaptureDevice.cpp
 			Windows/CaptureDevice.h
+			Windows/Hid/DualShock.cpp
+			Windows/Hid/DualShock.h
+			Windows/Hid/HidCommon.cpp
+			Windows/Hid/HidCommon.h
 		)
 	endif()
 	target_link_libraries(PPSSPPUnitTest ${COCOA_LIBRARY} ${QUARTZ_CORE_LIBRARY} ${IOKIT_LIBRARY} ${CMAKE_THREAD_LIBS_INIT} Common Core)
@@ -1671,15 +1676,13 @@ if(UNITTEST)
 		target_link_libraries(PPSSPPUnitTest ${FONTCONFIG_LIB_TARGET})
 	endif()
 	if(WIN32)
-		target_link_libraries(PPSSPPUnitTest d2d1 dwrite d3d11 mfuuid comctl32)
+		target_link_libraries(PPSSPPUnitTest d2d1 dwrite d3d11 mfuuid comctl32 hid)
 	endif()
 	setup_target_project(PPSSPPUnitTest unittest)
 	add_test(arm64_emitter PPSSPPUnitTest Arm64Emitter)
 	add_test(arm_emitter PPSSPPUnitTest ArmEmitter)
 	add_test(x64_emitter PPSSPPUnitTest X64Emitter)
 	add_test(vertex_jit PPSSPPUnitTest VertexJit)
-	add_test(asin PPSSPPUnitTest Asin)
-	add_test(sincos PPSSPPUnitTest SinCos)
 	add_test(vfpu_sincos PPSSPPUnitTest VFPUSinCos)
 	add_test(math_util PPSSPPUnitTest MathUtil)
 	add_test(parsers PPSSPPUnitTest Parsers)
@@ -1793,7 +1796,7 @@ if(TargetBin)
 		if(NOT MSVC)
 			target_compile_options(${TargetBin} PRIVATE $<$<CXX_COMPILER_ID:Clang>:-Wno-c++11-narrowing>)
 		endif()
-		target_link_libraries(${TargetBin} avrt comctl32 dinput8 dwmapi hid ksuser mfplat setupapi uxtheme version)
+		target_link_libraries(${TargetBin} avrt comctl32 dinput8 dwmapi hid ksuser mfplat setupapi uiautomationcore uxtheme version)
 		set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT ${TargetBin})
 	else()
 		add_executable(${TargetBin} ${NativeAppSource})

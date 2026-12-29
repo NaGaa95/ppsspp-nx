@@ -1,6 +1,8 @@
 #define __STDC_LIMIT_MACROS
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
@@ -1984,17 +1986,14 @@ bool SPIRVCache::Lookup(VkShaderStageFlagBits stage, GLSLVariant variant, const 
 	if (iter == entries_.end()) {
 		return false;
 	}
-	iter->second.used = true;
-	*spirv = iter->second.spirv;
+	*spirv = iter->second;
 	return true;
 }
 
 void SPIRVCache::Insert(VkShaderStageFlagBits stage, GLSLVariant variant, const char *source, const std::vector<uint32_t> &spirv) {
 	const Key key = MakeKey(stage, variant, source);
 	std::lock_guard<std::mutex> guard(mutex_);
-	Entry &entry = entries_[key];
-	entry.spirv = spirv;
-	entry.used = true;
+	entries_[key] = spirv;
 	dirty_ = true;
 }
 
@@ -2002,11 +2001,6 @@ void SPIRVCache::Clear() {
 	std::lock_guard<std::mutex> guard(mutex_);
 	entries_.clear();
 	dirty_ = false;
-}
-
-bool SPIRVCache::Read(FILE *f) {
-	std::lock_guard<std::mutex> guard(mutex_);
-	return ReadLocked(f);
 }
 
 // A bad entry is dropped rather than failing the whole read: it's only a cache, and the shader
@@ -2037,34 +2031,26 @@ bool SPIRVCache::ReadLocked(FILE *f) {
 			WARN_LOG(Log::G3D, "Bad entry in SPIR-V cache, skipping");
 			continue;
 		}
-		entries_[Key{ entryHeader.keyHash, entryHeader.keyLength }].spirv = std::move(spirv);
+		entries_[Key{ entryHeader.keyHash, entryHeader.keyLength }] = std::move(spirv);
 	}
 	return true;
 }
 
-bool SPIRVCache::Write(FILE *f, bool onlyUsed) {
+bool SPIRVCache::Write(FILE *f) {
 	std::lock_guard<std::mutex> guard(mutex_);
-	SPIRVCacheHeader header{ SPIRV_CACHE_MAGIC, SPIRV_CACHE_VERSION, 0 };
-	for (const auto &[key, entry] : entries_) {
-		if (entry.used || !onlyUsed) {
-			header.count++;
-		}
-	}
+	SPIRVCacheHeader header{ SPIRV_CACHE_MAGIC, SPIRV_CACHE_VERSION, (uint32_t)entries_.size() };
 	bool ok = fwrite(&header, sizeof(header), 1, f) == 1;
-	for (const auto &[key, entry] : entries_) {
+	for (const auto &[key, spirv] : entries_) {
 		if (!ok) {
 			break;
-		}
-		if (!entry.used && onlyUsed) {
-			continue;
 		}
 		SPIRVCacheEntryHeader entryHeader{};
 		entryHeader.keyHash = key.hash;
 		entryHeader.keyLength = key.length;
-		entryHeader.numWords = (uint32_t)entry.spirv.size();
-		entryHeader.checksum = (uint32_t)XXH3_64bits(entry.spirv.data(), entry.spirv.size() * sizeof(uint32_t));
+		entryHeader.numWords = (uint32_t)spirv.size();
+		entryHeader.checksum = (uint32_t)XXH3_64bits(spirv.data(), spirv.size() * sizeof(uint32_t));
 		ok = fwrite(&entryHeader, sizeof(entryHeader), 1, f) == 1 &&
-			fwrite(entry.spirv.data(), sizeof(uint32_t), entry.spirv.size(), f) == entry.spirv.size();
+			fwrite(spirv.data(), sizeof(uint32_t), spirv.size(), f) == spirv.size();
 	}
 	if (ok) {
 		dirty_ = false;
@@ -2108,15 +2094,22 @@ void SPIRVCache::SaveIfDirty() {
 		}
 		path = path_;
 	}
-	FILE *f = File::OpenCFile(path, "wb");
+	// Written to a file of its own and moved into place, so that processes saving at once (headless runs in
+	// parallel) don't write over each other in one file.
+	char suffix[32];
+	snprintf(suffix, sizeof(suffix), ".%016llx.tmp", (unsigned long long)std::chrono::steady_clock::now().time_since_epoch().count());
+	const Path tempPath = path.WithExtraExtension(suffix);
+	FILE *f = File::OpenCFile(tempPath, "wb");
 	if (!f) {
 		return;
 	}
-	// A small fixed set of shaders, so keep everything - including ones this run didn't need.
-	if (!Write(f, false)) {
+	bool ok = Write(f);
+	ok = fclose(f) == 0 && ok;
+	ok = ok && File::RenameReplace(tempPath, path);
+	if (!ok) {
 		ERROR_LOG(Log::G3D, "Failed to write the SPIR-V cache, disk full?");
+		File::Delete(tempPath);
 	}
-	fclose(f);
 }
 
 bool GLSLtoSPV(const VkShaderStageFlagBits shader_type, const char *sourceCode, GLSLVariant variant,

@@ -75,6 +75,7 @@ using namespace std::placeholders;
 #include "Core/HLE/sceNet.h"
 #include "Core/HLE/sceDisplay.h"
 #include "Core/HLE/sceNetAdhoc.h"
+#include "Core/HLE/sceRtc.h"
 #include "Core/Debugger/SymbolMap.h"
 #include "Core/RetroAchievements.h"
 #include "Core/SaveState.h"
@@ -450,9 +451,11 @@ void EmuScreen::ProcessGameBoot(const Path &filename) {
 	_dbg_assert_(loadingViewVisible_);
 	_dbg_assert_(loadingViewColor_);
 
-	if (gameBoot_ && gameBoot_->IsPlaying()) {
-		showLoadingViewAfterGameBoot_ = true;
-	} else {
+	// A PSP just has a black screen while it loads, so leave it at that when the XMB starts a game (or
+	// comes back from one), and after the intro.
+	const bool fromVSH = launchedFromVSH_ || !vshmainArgs_.empty();
+	const bool introPlaying = gameBoot_ && gameBoot_->IsPlaying();
+	if (!fromVSH && !introPlaying) {
 		ShowLoadingView();
 	}
 
@@ -1663,13 +1666,6 @@ void EmuScreen::update() {
 	if (gameBoot_) {
 		gameBoot_->Update();
 	}
-	// The intro ended or was skipped: if the game is still loading, say so.
-	if (showLoadingViewAfterGameBoot_ && !(gameBoot_ && gameBoot_->IsPlaying())) {
-		showLoadingViewAfterGameBoot_ = false;
-		if (bootPending_) {
-			ShowLoadingView();
-		}
-	}
 
 	// The HOME button's quit screen.
 	const bool gameRunning = PSP_IsInited() && !bootPending_ && coreState == CORE_RUNNING_CPU && !PSP_HasBootRequest();
@@ -1965,6 +1961,22 @@ ScreenRenderFlags EmuScreen::PreRender(ScreenRenderMode mode) {
 	skipBufferEffects_ = g_Config.bSkipBufferEffects && PSP_CoreParameter().gpuCore != GPUCORE_SOFTWARE;
 	UpdateGameOutput();
 	if (!skipBufferEffects_ && PSP_IsInited()) {
+		if (ShouldRunEmulation(mode)) {
+			if (!emulationRanLastRender_) {
+				__RtcRebaseToSystemClock();
+			}
+			emulationRanLastRender_ = true;
+		} else {
+			emulationRanLastRender_ = false;
+		}
+		if (PSP_CoreParameter().fastForward || PSP_CoreParameter().fpsLimit != FPSLimit::NORMAL) {
+			lastRenderCustomSpeed_ = true;
+		} else {
+			if (lastRenderCustomSpeed_) {
+				__RtcRebaseToSystemClock();
+			}
+			lastRenderCustomSpeed_ = false;
+		}
 		if (ShouldRunEmulation(mode)) {
 			// We need to run emulation here, and perform all the normal render passes.
 			return RunEmulation(false);

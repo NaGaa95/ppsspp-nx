@@ -293,6 +293,7 @@ public:
 	int iRemoteISOShareType;
 	bool bRemoteDebuggerOnStartup;
 	bool bRemoteDebuggerLocal;
+	bool bRemoteDebuggerAnyOrigin;
 	bool bRemoteTab;
 	bool bMemStickInserted;
 	int iMemStickSizeGB;
@@ -672,6 +673,7 @@ public:
 	std::string sMACAddress;
 	// The Fuse ID of the PSP a game patch was installed on (12 hex digits), to decrypt it with.
 	std::string sFuseID;
+	bool bRtcActualSystemClock; // offer actual host time through sceRtc HLE APIs, requires compat.ini white listing under the same name
 
 	int iLanguage;
 	int iTimeFormat;
@@ -831,6 +833,7 @@ public:
 	int iAchievementsProgressPos;
 	int iAchievementsChallengePos;
 	int iAchievementsUnlockedPos;
+	int iAchievementsStatusPos;
 
 	// Customizations
 	std::string sAchievementsUnlockAudioFile;
@@ -839,7 +842,6 @@ public:
 	// Achivements login info. Note that password is NOT stored, only a login token.
 	// Still, we may wanna store it more securely than in PPSSPP.ini, especially on Android.
 	std::string sAchievementsUserName;
-	std::string sAchievementsToken;  // Not saved, to be used if you want to manually make your RA login persistent. See Native_SaveSecret for the normal case.
 	std::string sAchievementsHost;  // Optional custom host for debugging against alternate RA servers.
 
 	// Various directories. Autoconfigured, not read from ini.
@@ -976,7 +978,10 @@ private:
 };
 
 std::string CreateRandMAC();
-// False for an address peers can't send to: malformed, all zero, or with the group bit set.
+// False for an address ad hoc can't work with at all: malformed, all zero, or broadcast.
+bool IsValidMAC(const std::string &str);
+// Also false if the group bit is set (odd first byte). Ours works with it, but a PSP and PPSSPP 2.0-2.0.2 refuse
+// to send to it. Only for warnings.
 bool IsUsableMAC(const std::string &str);
 std::string DefaultProAdhocServer();
 

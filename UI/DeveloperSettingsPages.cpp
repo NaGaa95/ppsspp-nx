@@ -202,6 +202,7 @@ static void BuildGeneralPage(SettingsPage *page) {
 	page->Bool("Allow remote debugger", debuggerAllowed, &SetRemoteDebuggerAllowed).EnabledFunc([] {
 		return !WebServerStopping(WebServerFlags::DEBUGGER);
 	});
+	page->Setting(&g_Config.bRemoteDebuggerAnyOrigin).EnabledFunc(debuggerAllowed);
 	page->Setting(&g_Config.bRemoteDebuggerLocal).EnabledFunc(debuggerAllowed);
 
 	page->Header();
@@ -301,6 +302,7 @@ static void BuildHLEPage(SettingsPage *page) {
 	page->Setting(&g_Config.bLLEUtilityDialogs).EnabledFunc([] {
 		return !PSP_IsInited();
 	});
+	page->Setting(&g_Config.bRtcActualSystemClock).Hint({I18NCat::SYSTEM, "RtcActualSystemClock Tip", "Requires compat.ini white listing"});
 
 	auto addModule = [page](int *flags, DisableHLEFlags flag, const char *modname) {
 		page->Custom(SettingText::Raw(modname), [flags, flag, modname](UI::ViewGroup *parent) -> UI::View * {

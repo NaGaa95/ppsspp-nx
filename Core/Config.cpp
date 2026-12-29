@@ -168,17 +168,21 @@ int DefaultDepthRaster() {
 #endif
 }
 
-bool IsUsableMAC(const std::string &str) {
+bool IsValidMAC(const std::string &str) {
 	uint8_t mac[6];
 	if (str.size() != 17 || !ParseMacAddress(str, mac)) {
 		return false;
 	}
-	// The firmware's pspnet_adhoc refuses any address with the group (multicast) bit set, other than
-	// broadcast, so peers can't PDP send or PTP connect to it.
-	if (mac[0] & 1) {
-		return false;
-	}
-	return mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5];
+	const bool zero = (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0;
+	const bool broadcast = (mac[0] & mac[1] & mac[2] & mac[3] & mac[4] & mac[5]) == 0xFF;
+	return !zero && !broadcast;
+}
+
+bool IsUsableMAC(const std::string &str) {
+	uint8_t mac[6];
+	// A PSP refuses to PDP send to an address with the group (multicast) bit set, other than broadcast
+	// (pspautotests net/adhoc/pdp).
+	return IsValidMAC(str) && ParseMacAddress(str, mac) && (mac[0] & 1) == 0;
 }
 
 std::string CreateRandMAC() {
@@ -509,6 +513,8 @@ static constexpr ConfigSetting generalSettings[] = {
 	ConfigSetting("CompressSymbols", SETTING(g_Config, bCompressSymbols), true, CfgFlag::DEFAULT),
 	ConfigSetting("CacheFullIsoInRam", SETTING(g_Config, bCacheFullIsoInRam), false, CfgFlag::PER_GAME)
 		.Label(I18NCat::SYSTEM, "Cache full ISO in RAM"),
+	ConfigSetting("RtcActualSystemClock", SETTING(g_Config, bRtcActualSystemClock), false, CfgFlag::PER_GAME)
+		.Label(I18NCat::SYSTEM, "Use real time for RTC even when savestates have been used"),
 	ConfigSetting("AutoUpgradeFirmware", SETTING(g_Config, bAutoUpgradeFirmware), true, CfgFlag::DEFAULT),
 	ConfigSetting("LaunchXmbAtStartup", SETTING(g_Config, bLaunchXmbAtStartup), false, CfgFlag::DEFAULT)
 		.Label(I18NCat::SYSTEM, "Launch XMB at startup"),
@@ -524,6 +530,8 @@ static constexpr ConfigSetting generalSettings[] = {
 	ConfigSetting("RemoteDebuggerOnStartup", SETTING(g_Config, bRemoteDebuggerOnStartup), false, CfgFlag::DEFAULT),
 	ConfigSetting("RemoteDebuggerLocal", SETTING(g_Config, bRemoteDebuggerLocal), false, CfgFlag::DEFAULT)
 		.Label(I18NCat::DEVELOPER, "Use locally hosted remote debugger"),
+	ConfigSetting("RemoteDebuggerAnyOrigin", SETTING(g_Config, bRemoteDebuggerAnyOrigin), false, CfgFlag::DEFAULT)
+		.Label(I18NCat::DEVELOPER, "Allow debugger connections from any origin"),
 	ConfigSetting("RemoteTab", SETTING(g_Config, bRemoteTab), false, CfgFlag::DEFAULT),
 	ConfigSetting("RemoteISOSharedDir", SETTING(g_Config, sRemoteISOSharedDir), "", CfgFlag::DEFAULT),
 	ConfigSetting("RemoteISOShareType", SETTING(g_Config, iRemoteISOShareType), (int)RemoteISOShareType::RECENT, CfgFlag::DEFAULT),
@@ -606,9 +614,7 @@ static constexpr ConfigSetting achievementSettings[] = {
 	ConfigSetting("AchievementsSaveStateInHardcoreMode", SETTING(g_Config, bAchievementsSaveStateInHardcoreMode), false, CfgFlag::DEFAULT),
 
 	// Achievements login info. Note that password is NOT stored, only a login token.
-	// And that login token is stored separately from the ini, see NativeSaveSecret, but it can also be loaded
-	// from the ini if manually entered (useful when testing various builds on Android).
-	ConfigSetting("AchievementsToken", SETTING(g_Config, sAchievementsToken), "", CfgFlag::DONT_SAVE),
+	// And that login token is stored separately from the ini, see NativeSaveSecret.
 	ConfigSetting("AchievementsUserName", SETTING(g_Config, sAchievementsUserName), "", CfgFlag::DEFAULT),
 	ConfigSetting("AchievementsHost", SETTING(g_Config, sAchievementsHost), "", CfgFlag::DEFAULT),
 
@@ -624,6 +630,7 @@ static constexpr ConfigSetting achievementSettings[] = {
 	ConfigSetting("AchievementsProgressPos", SETTING(g_Config, iAchievementsProgressPos), (int)ScreenEdgePosition::TOP_LEFT, CfgFlag::PER_GAME | CfgFlag::DEFAULT),
 	ConfigSetting("AchievementsChallengePos", SETTING(g_Config, iAchievementsChallengePos), (int)ScreenEdgePosition::TOP_LEFT, CfgFlag::PER_GAME | CfgFlag::DEFAULT),
 	ConfigSetting("AchievementsUnlockedPos", SETTING(g_Config, iAchievementsUnlockedPos), (int)ScreenEdgePosition::TOP_CENTER, CfgFlag::PER_GAME | CfgFlag::DEFAULT),
+	ConfigSetting("AchievementsStatusPos", SETTING(g_Config, iAchievementsStatusPos), (int)ScreenEdgePosition::TOP_CENTER, CfgFlag::PER_GAME | CfgFlag::DEFAULT),
 };
 
 static constexpr const char *iOTimingMethodNames[] = { "Fast (lag on slow storage)", "Host (bugs, less lag)", "Simulate UMD delays", "Simulate UMD slow reading speed" };
@@ -2041,6 +2048,12 @@ void Config::Load(const char *iniFileName, const char *controllerIniFilename) {
 
 	// For iOS, issue #19211
 	TryUpdateSavedPath(&currentDirectory);
+	for (std::string *audioFile : { &sAchievementsUnlockAudioFile, &sAchievementsLeaderboardSubmitAudioFile }) {
+		Path path(*audioFile);
+		if (!path.empty() && TryUpdateSavedPath(&path)) {
+			*audioFile = path.ToString();
+		}
+	}
 
 	Section *log = iniFile.GetOrCreateSection(logSectionName);
 

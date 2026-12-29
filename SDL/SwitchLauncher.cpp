@@ -1885,10 +1885,9 @@ void Launcher::LaunchFile(const Path &path) {
 			Message(entry.title, "PS1NoMediaEngine");
 			return;
 		}
-		if (!InstalledFirmwareRunsPS1Discs()) {
-			InstalledFirmwareInfo fw;
-			ReadInstalledFirmwareInfo(GetSysDirectory(DIRECTORY_NAND), &fw, false);
-			Message(entry.title, fw.version.empty() ? "PS1NoFirmware" : "PS1FirmwareVersion");
+		const std::string problem = PS1FirmwareProblem();
+		if (!problem.empty()) {
+			Message(entry.title, problem);
 			FirmwareSettings();
 			return;
 		}

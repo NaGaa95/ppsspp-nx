@@ -234,20 +234,8 @@ rc_client_t *GetClient() {
 	return g_rcClient;
 }
 
-uint32_t GetClientID() {
-	for (const auto &iter : g_trackedClients) {
-		if (iter.second.client == g_rcClient && g_rcClient) {
-			return iter.first;
-		}
-	}
-	return 0;
-}
-
-void AbortAsync(uint32_t clientID, rc_client_async_handle_t *handle) {
-	auto iter = g_trackedClients.find(clientID);
-	if (iter != g_trackedClients.end()) {
-		rc_client_abort_async(iter->second.client, handle);
-	}
+bool IsLoggingIn() {
+	return g_isLoggingIn;
 }
 
 bool IsLoggedIn() {
@@ -299,6 +287,11 @@ size_t GetRichPresenceMessage(char *buffer, size_t bufSize) {
 		length = strnlen(buffer, bufSize);
 	}
 	return length;
+}
+
+// For messages about the game's achievements and the connection. They have their own position setting.
+static void ShowStatusMessage(OSDType type, std::string_view text, std::string_view text2 = "", float duration_s = 0.0f, std::string_view icon = g_RAImageID) {
+	g_OSD.Show(type, text, text2, icon, duration_s, nullptr, OSDPlacement::AchievementStatus);
 }
 
 bool WarnUserIfHardcoreModeActive(bool isSaveStateAction, std::string_view message) {
@@ -489,7 +482,7 @@ static void event_handler_callback(const rc_client_event_t *event, rc_client_t *
 
 		// TODO: Make a fancier message for hardcore completed, etc.
 		// Also, differentiate subset vs game completed?
-		g_OSD.Show(OSDType::MESSAGE_INFO, title, message, badgeUrl, 10.0f);
+		g_OSD.Show(OSDType::MESSAGE_INFO, title, message, badgeUrl, 10.0f, nullptr, OSDPlacement::AchievementUnlocked);
 
 		System_PostUIMessage(UIMessage::REQUEST_PLAY_SOUND, "achievement_unlocked");
 
@@ -603,7 +596,15 @@ static void event_handler_callback(const rc_client_event_t *event, rc_client_t *
 		break;
 	case RC_CLIENT_EVENT_SERVER_ERROR:
 		ERROR_LOG(Log::Achievements, "Server error: %s: %s", event->server_error->api, event->server_error->error_message);
-		g_OSD.Show(OSDType::MESSAGE_ERROR, "Server error", "", g_RAImageID);
+		ShowStatusMessage(OSDType::MESSAGE_ERROR, "Server error", DeNull(event->server_error->error_message));
+		break;
+	case RC_CLIENT_EVENT_DISCONNECTED:
+		WARN_LOG(Log::Achievements, "Disconnected, unlocks are pending");
+		ShowStatusMessage(OSDType::MESSAGE_WARNING, ac->T("Lost connection to RetroAchievements. Unlocks will be sent when it's back."), "", 5.0f);
+		break;
+	case RC_CLIENT_EVENT_RECONNECTED:
+		INFO_LOG(Log::Achievements, "Reconnected, all pending unlocks have been sent");
+		ShowStatusMessage(OSDType::MESSAGE_SUCCESS, ac->T("Reconnected to RetroAchievements."));
 		break;
 	default:
 		WARN_LOG(Log::Achievements, "Unhandled rc_client event %d, ignoring", event->type);
@@ -622,6 +623,8 @@ static void login_token_callback(int result, const char *error_message, rc_clien
 		return;
 	}
 	bool isInitialAttempt = userdata != nullptr;
+	// The retry interval counts from when the attempt finished.
+	g_lastLoginAttemptTime = time_now_d();
 	switch (result) {
 	case RC_OK:
 	{
@@ -629,15 +632,17 @@ static void login_token_callback(int result, const char *error_message, rc_clien
 		OnAchievementsLoginStateChange();
 		if (!isInitialAttempt) {
 			auto ac = GetI18NCategory(I18NCat::ACHIEVEMENTS);
-			g_OSD.Show(OSDType::MESSAGE_SUCCESS, ac->T("Reconnected to RetroAchievements."), "", g_RAImageID);
+			ShowStatusMessage(OSDType::MESSAGE_SUCCESS, ac->T("Reconnected to RetroAchievements."));
 		}
 		break;
 	}
 	case RC_NO_RESPONSE:
 	{
+		WARN_LOG(Log::Achievements, "No response logging in via token: %s", DeNull(error_message));
 		if (isInitialAttempt) {
+			OnAchievementsLoginStateChange();
 			auto di = GetI18NCategory(I18NCat::DIALOG);
-			g_OSD.Show(OSDType::MESSAGE_WARNING, di->T("Failed to connect to server, check your internet connection."), "", g_RAImageID);
+			ShowStatusMessage(OSDType::MESSAGE_WARNING, di->T("Failed to connect to server, check your internet connection."));
 		}
 		break;
 	}
@@ -657,7 +662,7 @@ static void login_token_callback(int result, const char *error_message, rc_clien
 			auto ac = GetI18NCategory(I18NCat::ACHIEVEMENTS);
 			char message[512];
 			snprintf(message, sizeof(message), "%d: %s", result, error_message ? error_message : "");
-			g_OSD.Show(OSDType::MESSAGE_WARNING, ac->T("Failed logging in to RetroAchievements"), message, g_RAImageID);
+			ShowStatusMessage(OSDType::MESSAGE_WARNING, ac->T("Failed logging in to RetroAchievements"), message);
 		}
 
 		// Take some action.
@@ -794,6 +799,9 @@ void Initialize() {
 	}
 	g_trackedClients[g_nextClientId++] = TrackedClient{ g_rcClient, 0, 0.0 };
 
+	g_loginResult = RC_OK;
+	g_loginError.clear();
+
 	// Provide a logging function to simplify debugging
 	rc_client_enable_logging(g_rcClient, RC_CLIENT_LOG_LEVEL_VERBOSE, log_message_callback);
 	if (!g_Config.sAchievementsHost.empty()) {
@@ -877,6 +885,9 @@ bool LoginProblems(std::string *errorString) {
 }
 
 static void TryLoginByToken(bool isInitialAttempt) {
+	if (!g_rcClient) {
+		return;
+	}
 	if (g_Config.sAchievementsUserName.empty()) {
 		// Don't even look for a token - without a username we can't login.
 		return;
@@ -884,13 +895,15 @@ static void TryLoginByToken(bool isInitialAttempt) {
 	std::string api_token = NativeLoadSecret(RA_TOKEN_SECRET_NAME);
 	if (!api_token.empty()) {
 		g_isLoggingIn = true;
+		if (isInitialAttempt) {
+			OnAchievementsLoginStateChange();
+		}
 		rc_client_begin_login_with_token(g_rcClient, g_Config.sAchievementsUserName.c_str(), api_token.c_str(), &login_token_callback, (void *)isInitialAttempt);
 	}
 }
 
 static void login_password_callback(int result, const char *error_message, rc_client_t *client, void *userdata) {
 	if (IsRetiredClient(client)) {
-		g_OSD.RemoveProgressBar("cheevos_async_login", false, 0.1f);
 		return;
 	}
 	auto di = GetI18NCategory(I18NCat::DIALOG);
@@ -900,28 +913,33 @@ static void login_password_callback(int result, const char *error_message, rc_cl
 		// Get the token and store it.
 		const rc_client_user_t *user = rc_client_get_user_info(client);
 		g_Config.sAchievementsUserName = user->username;
-		NativeSaveSecret(RA_TOKEN_SECRET_NAME, std::string(user->token));
+		NativeSaveSecret(RA_TOKEN_SECRET_NAME, std::string(user->token));  // Logs on failure.
+		// The token is no use without the username, so don't risk losing it if the app gets killed.
+		g_Config.Save("Achievements login");
 		OnAchievementsLoginStateChange();
-		g_OSD.Show(OSDType::MESSAGE_SUCCESS, di->T("Logged in!"), "", g_RAImageID);
+		ShowStatusMessage(OSDType::MESSAGE_SUCCESS, di->T("Logged in!"));
 		break;
 	}
 	case RC_NO_RESPONSE:
 	{
-		auto di = GetI18NCategory(I18NCat::DIALOG);
-		g_OSD.Show(OSDType::MESSAGE_WARNING, di->T("Failed to connect to server, check your internet connection."), "", g_RAImageID);
+		WARN_LOG(Log::Achievements, "No response logging in via password: %s", DeNull(error_message));
+		ShowStatusMessage(OSDType::MESSAGE_WARNING, di->T("Failed to connect to server, check your internet connection."), DeNull(error_message));
+		OnAchievementsLoginStateChange();
 		break;
 	}
-	case RC_INVALID_STATE:
-	case RC_API_FAILURE:
-	case RC_MISSING_VALUE:
-	case RC_INVALID_JSON:
-	case RC_ACCESS_DENIED:
 	case RC_INVALID_CREDENTIALS:
-	case RC_EXPIRED_TOKEN:
+	{
+		ERROR_LOG(Log::Achievements, "Wrong username or password: %s", DeNull(error_message));
+		ShowStatusMessage(OSDType::MESSAGE_WARNING, di->T("Failed to log in, check your username and password."));
+		OnAchievementsLoginStateChange();
+		break;
+	}
 	default:
 	{
+		// Something other than the password is wrong (rate limiting, server trouble, no access...), so show what.
 		ERROR_LOG(Log::Achievements, "Failure logging in via password: %d, %s", result, DeNull(error_message));
-		g_OSD.Show(OSDType::MESSAGE_WARNING, di->T("Failed to log in, check your username and password."), "", g_RAImageID);
+		auto ac = GetI18NCategory(I18NCat::ACHIEVEMENTS);
+		ShowStatusMessage(OSDType::MESSAGE_WARNING, ac->T("Failed logging in to RetroAchievements"), StringFromFormat("%d: %s", result, DeNull(error_message)), 5.0f);
 		OnAchievementsLoginStateChange();
 		break;
 	}
@@ -935,25 +953,35 @@ static void login_password_callback(int result, const char *error_message, rc_cl
 bool LoginAsync(const char *username, const char *password) {
 	auto di = GetI18NCategory(I18NCat::DIALOG);
 	// While a token login is pending, rc_client refuses another login, and the callback for that would clear g_isLoggingIn early.
-	if (IsLoggedIn() || g_isLoggingIn || std::strlen(username) == 0 || std::strlen(password) == 0)
+	// The settings screen doesn't show the login form then.
+	if (!g_rcClient || IsLoggedIn() || g_isLoggingIn || std::strlen(username) == 0 || std::strlen(password) == 0) {
+		WARN_LOG(Log::Achievements, "Not logging in: client=%d loggedIn=%d loggingIn=%d", g_rcClient != nullptr, IsLoggedIn(), g_isLoggingIn);
 		return false;
+	}
 
 	g_OSD.SetProgressBar("cheevos_async_login", di->T("Logging in..."), 0, 0, 0, 0.0f);
 
 	g_isLoggingIn = true;
+	OnAchievementsLoginStateChange();
 	rc_client_begin_login_with_password(g_rcClient, username, password, &login_password_callback, nullptr);
 	return true;
 }
 
 void Logout() {
-	rc_client_logout(g_rcClient);
-	// Logging out unloads the game.
-	GameDataChanged();
-	// An aborted login or game load doesn't always call back, so clear the flags here.
-	g_isLoggingIn = false;
-	g_isIdentifying = false;
 	// remove secret from config
 	NativeClearSecret(RA_TOKEN_SECRET_NAME);
+	if (g_isLoggingIn) {
+		// rc_client can't cancel a pending login: its response would end the next login the user tries,
+		// also with rc_client_abort_async. So leave it to a retired client and start over with a new one.
+		Shutdown();
+		Initialize();
+	} else {
+		rc_client_logout(g_rcClient);
+		// Logging out unloads the game.
+		GameDataChanged();
+		// An aborted game load doesn't always call back, so clear the flag here.
+		g_isIdentifying = false;
+	}
 	g_Config.Save("Achievements logout");
 	g_activeChallenges.clear();
 	g_loginResult = RC_OK;  // Allow trying again
@@ -1005,6 +1033,7 @@ bool Shutdown(bool waitForRequests) {
 		g_trackedClients.clear();
 	}
 	// A destroyed client doesn't call back for pending logins or game loads.
+	g_OSD.RemoveProgressBar("cheevos_async_login", false, 0.1f);
 	g_isLoggingIn = false;
 	g_isIdentifying = false;
 	return true;
@@ -1047,6 +1076,11 @@ void Idle() {
 		}
 	}
 
+	// A game whose config has achievements off shuts us down, so start up again once it's been left.
+	if (GetUIState() == UISTATE_MENU && g_Config.bAchievementsEnable && !g_rcClient) {
+		Initialize();
+	}
+
 	// If failed to log in, occasionally try again while the user is at the menu.
 	// Do not try if if in-game, that could get confusing.
 	if (g_Config.bAchievementsEnable && GetUIState() == UISTATE_MENU && now > g_lastLoginAttemptTime + LOGIN_ATTEMPT_INTERVAL_S) {
@@ -1077,7 +1111,7 @@ void DoState(PointerWrap &p) {
 		// Reset the runtime.
 		if (HasAchievementsOrLeaderboards()) {
 			auto ac = GetI18NCategory(I18NCat::ACHIEVEMENTS);
-			g_OSD.Show(OSDType::MESSAGE_WARNING, ac->T("Save state loaded without achievement data"), "", g_RAImageID, 5.0f, "");
+			ShowStatusMessage(OSDType::MESSAGE_WARNING, ac->T("Save state loaded without achievement data"), "", 5.0f);
 		}
 		rc_client_reset(g_rcClient);
 		return;
@@ -1139,7 +1173,7 @@ void DoState(PointerWrap &p) {
 	} else {
 		if (IsActive()) {
 			auto ac = GetI18NCategory(I18NCat::ACHIEVEMENTS);
-			g_OSD.Show(OSDType::MESSAGE_WARNING, ac->T("Save state loaded without achievement data"), "", g_RAImageID, 5.0f);
+			ShowStatusMessage(OSDType::MESSAGE_WARNING, ac->T("Save state loaded without achievement data"), "", 5.0f);
 		}
 		rc_client_reset(g_rcClient);
 	}
@@ -1212,7 +1246,7 @@ std::string GetGameAchievementSummary(uint32_t subsetId) {
 // Can happen two ways.
 void ShowNotLoggedInMessage() {
 	auto ac = GetI18NCategory(I18NCat::ACHIEVEMENTS);
-	g_OSD.Show(OSDType::MESSAGE_ERROR, ac->T("Failed to connect to RetroAchievements. Achievements will not unlock."), "", g_RAImageID, 6.0f);
+	ShowStatusMessage(OSDType::MESSAGE_ERROR, ac->T("Failed to connect to RetroAchievements. Achievements will not unlock."), "", 6.0f);
 }
 
 void identify_and_load_callback(int result, const char *error_message, rc_client_t *client, void *userdata) {
@@ -1255,7 +1289,7 @@ void identify_and_load_callback(int result, const char *error_message, rc_client
 			title += ")";
 		}
 		// TODO: Detect current subset.
-		g_OSD.Show(OSDType::MESSAGE_INFO, title, GetGameAchievementSummary(0), imageUrl, 5.0f);
+		ShowStatusMessage(OSDType::MESSAGE_INFO, title, GetGameAchievementSummary(0), 5.0f, imageUrl);
 		break;
 	}
 	case RC_NO_GAME_LOADED:
@@ -1270,7 +1304,7 @@ void identify_and_load_callback(int result, const char *error_message, rc_client
 			title += ")";
 		}
 		// The current game does not support achievements.
-		g_OSD.Show(OSDType::MESSAGE_INFO, title, ac->T("RetroAchievements are not available for this game"), g_RAImageID, 3.0f);
+		ShowStatusMessage(OSDType::MESSAGE_INFO, title, ac->T("RetroAchievements are not available for this game"), 3.0f);
 		break;
 	}
 	case RC_NO_RESPONSE:
@@ -1280,7 +1314,7 @@ void identify_and_load_callback(int result, const char *error_message, rc_client
 	default:
 		// Other various errors.
 		ERROR_LOG(Log::Achievements, "Failed to identify/load game: %d (%s)", result, DeNull(error_message));
-		g_OSD.Show(OSDType::MESSAGE_ERROR, ac->T("Failed to identify game. Achievements will not unlock."), "", g_RAImageID,  6.0f);
+		ShowStatusMessage(OSDType::MESSAGE_ERROR, ac->T("Failed to identify game. Achievements will not unlock."), "", 6.0f);
 		break;
 	}
 
@@ -1405,7 +1439,7 @@ void change_media_callback(int result, const char *error_message, rc_client_t *c
 	}
 	case RC_NO_GAME_LOADED:
 		// The current game does not support achievements.
-		g_OSD.Show(OSDType::MESSAGE_INFO, ac->T("RetroAchievements are not available for this game"), "", g_RAImageID, 3.0f);
+		ShowStatusMessage(OSDType::MESSAGE_INFO, ac->T("RetroAchievements are not available for this game"), "", 3.0f);
 		break;
 	case RC_NO_RESPONSE:
 		// We lost the internet connection at some point and can't report achievements.
@@ -1414,7 +1448,7 @@ void change_media_callback(int result, const char *error_message, rc_client_t *c
 	default:
 		// Other various errors.
 		ERROR_LOG(Log::Achievements, "Failed to identify/load game: %d (%s)", result, DeNull(error_message));
-		g_OSD.Show(OSDType::MESSAGE_ERROR, ac->T("Failed to identify game. Achievements will not unlock."), "", g_RAImageID, 6.0f);
+		ShowStatusMessage(OSDType::MESSAGE_ERROR, ac->T("Failed to identify game. Achievements will not unlock."), "", 6.0f);
 		break;
 	}
 }

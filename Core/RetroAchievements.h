@@ -33,6 +33,9 @@ struct Statistics {
 // Returns true if the user is logged in properly, and everything is set up for playing games with achievements.
 bool IsLoggedIn();
 
+// Returns true while waiting for the server to respond to a login.
+bool IsLoggingIn();
+
 // Returns true if in a game, and achievements are active in the current game.
 bool IsActive();
 
@@ -71,13 +74,6 @@ bool RAIntegrationDirty();
 // The new API is so much nicer that we can use it directly instead of wrapping it. So let's expose the client.
 // Will of course return nullptr if not active.
 rc_client_t *GetClient();
-
-// Identifies the current client, for AbortAsync(). 0 if there is none.
-uint32_t GetClientID();
-// Aborts an async call made on the client GetClientID() returned when it was started. Shutdown() can
-// keep that client alive after GetClient() has moved on, so aborting on GetClient() could miss it.
-// Does nothing if the client is gone, since a destroyed client's callbacks don't run.
-void AbortAsync(uint32_t clientID, rc_client_async_handle_t *handle);
 
 void Initialize();
 void InitializeRAIntegration(void *windowHandle);  // This must be call after the main window exists.

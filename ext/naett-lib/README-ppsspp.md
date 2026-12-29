@@ -119,3 +119,10 @@ Keep this list up to date - it's what makes it possible to move to a newer upstr
 - `src/naett_core.c` / `naett.h`: `naettInit` asserted it was only ever called once, so a caller
   that can be entered more than again needed a flag purely to guard it. A repeat call is a no-op
   now, the way `WSAStartup` behaves, and `net::Init` dropped its `g_naettInitialized`.
+- `src/naett_win.c`: `WinHttpOpen` passed `WINHTTP_ACCESS_TYPE_NO_PROXY`, bypassing Windows
+  system HTTP proxy settings. Uses `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY` now (with fallback to
+  `WINHTTP_ACCESS_TYPE_DEFAULT_PROXY` on Windows 7).
+- `src/naett_android.c`: the method and timeouts were set after `getOutputStream`, which already
+  connects, so the connect timeout had no effect on a POST. Moved before it, and a read timeout added.
+- `src/naett_linux.c`: a stalled transfer now times out (`CURLOPT_LOW_SPEED_*`), and a transfer that
+  failed after its status line is reported as an error instead of with that status.

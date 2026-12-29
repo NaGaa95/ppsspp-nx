@@ -124,6 +124,7 @@ tests_good = [
   "cpu/vfpu/matrix",
   "cpu/vfpu/vavg",
   "cpu/vfpu/exact",
+  "cpu/vfpu/signed_zero",
   "cpu/vfpu/vrot",
   "cpu/icache/icache",
   "cpu/lsu/lsu",
@@ -203,6 +204,7 @@ tests_good = [
   "audio/sascore/pause",
   "audio/sascore/pcm",
   "audio/sascore/pitch",
+  "audio/sascore/reinit",
   "audio/sascore/vag",
   "ccc/convertstring",
   "ctrl/ctrl",
@@ -730,9 +732,8 @@ tests_next = [
   "cpu/vfpu/prefixes",
   "cpu/vfpu/vector",
   "cpu/vfpu/vregs",
-  "cpu/fpu/denormal",  # see docs/cpu-equivalence.md for these five
+  "cpu/fpu/denormal",  # see docs/cpu-equivalence.md for these four
   "cpu/vfpu/fcr31",
-  "cpu/vfpu/signed_zero",
   "cpu/vfpu/nan_gen",
   "cpu/vfpu/undefined",
   "audio/sceaudio/output",

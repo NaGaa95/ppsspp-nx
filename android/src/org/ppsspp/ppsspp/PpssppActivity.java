@@ -186,6 +186,9 @@ public class PpssppActivity extends AppCompatActivity implements SensorEventList
 	// Actually this is not entirely true, see the code.
 	private final ArrayList<InputDeviceState> inputPlayers = new ArrayList<>();
 
+	// The devices that were connected at the last onStop. Null before that.
+	private int[] inputDeviceIdsAtStop;
+
 	// The open input boxes. There can be two, if a game's OSK pops up over a UI one.
 	private final ArrayList<AlertDialog> inputDialogs = new ArrayList<>();
 	private NativeSurfaceManager surfaceManager = null;
@@ -710,13 +713,14 @@ public class PpssppActivity extends AppCompatActivity implements SensorEventList
 		if (mSurfaceView != null) {
 			ViewCompat.requestApplyInsets(mSurfaceView);
 		}
+		checkSystemBarsLegacy();
 
 		surfaceManager.updateDisplayMeasurements();
 	}
 
 	// Before Android 11, the bars are hidden with view flags, and the system can show them again while we still
-	// want them hidden (reported on an Xperia XZ1 on Android 9 at startup, where toggling the setting off and on
-	// fixed it). Swipes don't come here: with IMMERSIVE_STICKY they don't change the flags.
+	// want them hidden. Swipes don't come here: with IMMERSIVE_STICKY they don't change the flags.
+	// This only gets changes, so checkSystemBarsLegacy handles a request to hide them that had no effect.
 	@SuppressWarnings("deprecation")
 	private void watchSystemBarsLegacy() {
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -724,18 +728,25 @@ public class PpssppActivity extends AppCompatActivity implements SensorEventList
 		}
 		final View decorView = getWindow().getDecorView();
 		decorView.setOnSystemUiVisibilityChangeListener(visibility -> {
+			Log.i(TAG, "System bar visibility changed: " + Integer.toHexString(visibility));
 			reportedSystemUiVisibility = visibility;
-			if (hiddenBarsShown() == 0) {
-				return;
+			if (hiddenBarsShown() != 0) {
+				checkSystemBarsLegacy();
 			}
-			if (rehideAttempts >= MAX_REHIDE_ATTEMPTS) {
-				Log.w(TAG, "System bars shown again (visibility " + Integer.toHexString(visibility) + "), giving up hiding them");
-				return;
-			}
-			Log.i(TAG, "System bars we hid are shown (visibility " + Integer.toHexString(visibility) + "), hiding them again");
-			decorView.removeCallbacks(rehideSystemBars);
-			decorView.postDelayed(rehideSystemBars, 500);
 		});
+	}
+
+	// Checks in a while that the bars we want hidden are, and hides them again if not. Needed after each time we
+	// hide them, since the listener isn't called if they just stay visible.
+	private void checkSystemBarsLegacy() {
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+			return;
+		}
+		View decorView = getWindow().getDecorView();
+		decorView.removeCallbacks(rehideSystemBars);
+		if (statusBarsHidden || navigationBarsHidden) {
+			decorView.postDelayed(rehideSystemBars, 500);
+		}
 	}
 
 	// The flags of the bars we want hidden that the system last reported as shown.
@@ -748,14 +759,19 @@ public class PpssppActivity extends AppCompatActivity implements SensorEventList
 	@SuppressWarnings("deprecation")
 	private void rehideSystemBars() {
 		if (isDestroyed() || !hasWindowFocus()) {
-			// onWindowFocusChanged applies them when we get focus back.
+			// onWindowFocusChanged makes this check again when we get focus back.
 			return;
 		}
 		// Hidden again since (by a focus change, or our own clear-and-set below).
 		if (hiddenBarsShown() == 0) {
 			return;
 		}
+		if (rehideAttempts >= MAX_REHIDE_ATTEMPTS) {
+			Log.w(TAG, "System bars still shown (visibility " + Integer.toHexString(reportedSystemUiVisibility) + "), giving up hiding them");
+			return;
+		}
 		rehideAttempts++;
+		Log.i(TAG, "System bars we hid are shown (visibility " + Integer.toHexString(reportedSystemUiVisibility) + "), hiding them again");
 		View decorView = getWindow().getDecorView();
 		int hideFlags = (navigationBarsHidden ? View.SYSTEM_UI_FLAG_HIDE_NAVIGATION : 0) | (statusBarsHidden ? View.SYSTEM_UI_FLAG_FULLSCREEN : 0);
 		int flags = decorView.getSystemUiVisibility();
@@ -946,51 +962,103 @@ public class PpssppActivity extends AppCompatActivity implements SensorEventList
 				@Override
 				public void onInputDeviceAdded(int deviceId) {
 					Log.i(TAG, "onInputDeviceAdded");
-					InputDevice device = InputDevice.getDevice(deviceId);
-					if (device == null) {
-						Log.i(TAG, "BAD: Invalid device id");
-						return;
-					}
-
-					for (InputDeviceState input : inputPlayers) {
-						if (input.getDevice().getId() == deviceId) {
-							Log.i(TAG, "Unexpected: Device already registered");
-							return;
-						}
-					}
-
-					// None was found, just add and return it.
-					InputDeviceState state = new InputDeviceState(device, true);
-					inputPlayers.add(state);
-					Log.i(TAG, "Input player registered on connect: desc = " + device.getDescriptor());
+					addInputDevice(deviceId);
 				}
 
 				@Override
 				public void onInputDeviceRemoved(int deviceId) {
 					Log.i(TAG, "onInputDeviceRemoved");
-
-					// Find and remove the device.
-					for (int i = 0; i < inputPlayers.size(); i++) {
-						InputDeviceState state = inputPlayers.get(i);
-						if (state.getDevice().getId() == deviceId) {
-							Log.i(TAG, "Input device removed: " + state.getDevice().getName());
-
-							// Notifies the native side, and releases whatever the device was holding down.
-							state.Disconnect();
-							inputPlayers.remove(i);
-							break;
-						}
-					}
+					removeInputDevice(deviceId);
 				}
 
 				@Override
 				public void onInputDeviceChanged(int deviceId) {
-					// Should rescan device capabilities. We ignore this for now, I don't see any scenario
-					// where this is relevant.
+					InputDevice device = InputDevice.getDevice(deviceId);
+					if (device == null) {
+						return;
+					}
+					for (InputDeviceState input : inputPlayers) {
+						if (input.getDevice().getId() == deviceId) {
+							input.updateDevice(device);
+							return;
+						}
+					}
 				}
 			};
 
 		Log.i(TAG, "onCreate end");
+	}
+
+	private void addInputDevice(int deviceId) {
+		InputDevice device = InputDevice.getDevice(deviceId);
+		if (device == null) {
+			Log.i(TAG, "BAD: Invalid device id");
+			return;
+		}
+
+		for (InputDeviceState input : inputPlayers) {
+			if (input.getDevice().getId() == deviceId) {
+				Log.i(TAG, "Unexpected: Device already registered");
+				return;
+			}
+		}
+
+		// None was found, just add it.
+		InputDeviceState state = new InputDeviceState(device, true);
+		inputPlayers.add(state);
+		Log.i(TAG, "Input player registered on connect: desc = " + device.getDescriptor());
+	}
+
+	private void removeInputDevice(int deviceId) {
+		for (int i = 0; i < inputPlayers.size(); i++) {
+			InputDeviceState state = inputPlayers.get(i);
+			if (state.getDevice().getId() == deviceId) {
+				Log.i(TAG, "Input device removed: " + state.getDevice().getName());
+
+				// Notifies the native side, and releases whatever the device was holding down.
+				state.Disconnect();
+				inputPlayers.remove(i);
+				break;
+			}
+		}
+	}
+
+	private static boolean containsId(int[] ids, int id) {
+		for (int i : ids) {
+			if (i == id) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// The input device listener isn't registered while we're stopped, so catch up on what it missed.
+	// A controller that disconnected and came back has a new ID, so it's both removed and added.
+	private void syncInputDevicesAfterStop() {
+		if (inputDeviceIdsAtStop == null) {
+			return;
+		}
+		final int[] ids = InputDevice.getDeviceIds();
+		for (InputDeviceState input : new ArrayList<>(inputPlayers)) {
+			final int id = input.getDevice().getId();
+			if (!containsId(ids, id)) {
+				removeInputDevice(id);
+			}
+		}
+		for (int id : ids) {
+			if (!containsId(inputDeviceIdsAtStop, id)) {
+				addInputDevice(id);
+			}
+		}
+		inputDeviceIdsAtStop = null;
+	}
+
+	// When we lose focus, are stopped or the render loop goes away, the real releases might not reach the
+	// native side.
+	private void releaseAllInput() {
+		for (InputDeviceState input : inputPlayers) {
+			input.releaseAll();
+		}
 	}
 
 	@Override
@@ -1002,6 +1070,8 @@ public class PpssppActivity extends AppCompatActivity implements SensorEventList
 		}
 		if (hasFocus) {
 			rehideAttempts = 0;
+		} else {
+			releaseAllInput();
 		}
 		updateSustainedPerformanceMode();
 		updateSystemUiVisibility();
@@ -1303,6 +1373,8 @@ public class PpssppActivity extends AppCompatActivity implements SensorEventList
 				return;
 			}
 			Log.i(TAG, "Activity #" + activityNumber + ": stopping the render loop");
+			// The native side ignores input without a render loop.
+			releaseAllInput();
 			requestExitRenderLoop();
 			renderLoopRunning = false;
 		}
@@ -1411,6 +1483,7 @@ public class PpssppActivity extends AppCompatActivity implements SensorEventList
 
 		InputManager inputManager = (InputManager)getSystemService(Context.INPUT_SERVICE);
 		inputManager.registerInputDeviceListener(inputDeviceListener, null);
+		syncInputDevicesAfterStop();
 
 		if (checkCurrent("showing the game on a second display")) {
 			// For the message on the TV while we're in the menus, "In menus on <the name>".
@@ -1438,6 +1511,8 @@ public class PpssppActivity extends AppCompatActivity implements SensorEventList
 
 		InputManager inputManager = (InputManager)getSystemService(Context.INPUT_SERVICE);
 		inputManager.unregisterInputDeviceListener(inputDeviceListener);
+		inputDeviceIdsAtStop = InputDevice.getDeviceIds();
+		releaseAllInput();
 
 		// Before the render thread stops, so it can let go of the second display's surface.
 		DisplayManager displayManager = (DisplayManager)getSystemService(Context.DISPLAY_SERVICE);
@@ -1540,9 +1615,17 @@ public class PpssppActivity extends AppCompatActivity implements SensorEventList
 			return;
 		}
 		// The surface size change that comes with it is what actually updates the native side.
-		// This re-measures the display, so the density check below sees the new value.
 		rehideAttempts = 0;
-		updateSystemUiVisibility(newConfig.orientation);
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+			// This re-measures the display, so the density check below sees the new value.
+			updateSystemUiVisibility(newConfig.orientation);
+		} else {
+			// This can be called in the middle of the window's layout (ViewRootImpl.performTraversals), and the view
+			// flags that hide the bars don't reach the system if they change then. The bars stayed visible when
+			// starting with the screen locked to landscape from a launcher in portrait.
+			new Handler(Looper.getMainLooper()).post(updateSystemUiVisibilityRunnable);
+			surfaceManager.updateDisplayMeasurements();
+		}
 		// A density change doesn't resize the surface, so it needs separate handling.
 		surfaceManager.densityChanged();
 	}
@@ -1602,6 +1685,8 @@ public class PpssppActivity extends AppCompatActivity implements SensorEventList
 		final int id = device.getId();
 		for (InputDeviceState input : inputPlayers) {
 			if (input.getDevice().getId() == id) {
+				// The listener doesn't hear about changes while we're stopped, so check here too.
+				input.updateDevice(device);
 				return input;
 			}
 		}
