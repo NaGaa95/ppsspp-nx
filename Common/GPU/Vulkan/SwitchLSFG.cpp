@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include <lsfg/dll.hpp>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -53,6 +54,7 @@ std::atomic_uint32_t s_speedControlState{0};
 
 float s_flowScale = 0.25f;
 bool s_performanceMode = true;
+bool s_lsfg4 = false;
 uint32_t s_runtimeCapacity = 0;
 bool s_runtimeFp16 = false;
 bool s_deviceFeatureEnabled = false;
@@ -172,7 +174,7 @@ uint32_t CurrentDisplayRefreshHz()
 #endif
 }
 
-bool TryCreateRuntime(VkQueue queue, float flowScale, bool performanceMode, uint32_t capacity)
+bool TryCreateRuntime(VkQueue queue, float flowScale, bool performanceMode, bool lsfg4, uint32_t capacity)
 {
 #if defined(__SWITCH2__)
 	const bool allowFp16 = s_fp16Configured.load(std::memory_order_acquire) && s_deviceFp16Enabled;
@@ -181,7 +183,7 @@ bool TryCreateRuntime(VkQueue queue, float flowScale, bool performanceMode, uint
 #endif
 	if (s_runtime &&
 		(s_runtimeCapacity != capacity || s_flowScale != flowScale ||
-			s_performanceMode != performanceMode || s_runtimeFp16 != allowFp16))
+			s_performanceMode != performanceMode || s_lsfg4 != lsfg4 || s_runtimeFp16 != allowFp16))
 	{
 		DestroyRuntime();
 		s_initAttempted = false;
@@ -211,12 +213,14 @@ bool TryCreateRuntime(VkQueue queue, float flowScale, bool performanceMode, uint
 		.performance_mode = performanceMode,
 		.max_generated_frames = capacity,
 		.allow_fp16 = allowFp16,
+		.allow_lsfg4 = lsfg4,
 	};
 	s_runtime = lsfg_nx_create(&info);
 	if (s_runtime)
 	{
 		s_flowScale = flowScale;
 		s_performanceMode = performanceMode;
+		s_lsfg4 = lsfg4;
 		s_runtimeCapacity = capacity;
 		s_runtimeFp16 = allowFp16;
 	}
@@ -232,6 +236,11 @@ const char* SwitchLSFG_DllPath()
 bool SwitchLSFG_DllInstalled()
 {
 	return FileReadable(kSharedShaderDllPath) || FileReadable(kShaderDllPath);
+}
+
+bool SwitchLSFG_DllHasFp16()
+{
+	return lsfg::dll_has_half_precision(SwitchLSFG_DllPath());
 }
 
 void SwitchLSFG_ShareDll()
@@ -552,7 +561,7 @@ bool SwitchLSFG_Present(VkQueue queue, const VkPresentInfoKHR& presentInfo, VkRe
 	s_highRatePassthrough.store(plan.highRatePassthrough, std::memory_order_release);
 	const uint32_t capacity = SwitchLSFGScheduler::RequiredGeneratedCapacity(schedCfg);
 	const bool freshRuntime = !s_runtime;
-	if (!TryCreateRuntime(queue, flowScale, performanceMode, capacity))
+	if (!TryCreateRuntime(queue, flowScale, performanceMode, g_Config.iSwitchFrameGenerationModel == 1, capacity))
 	{
 		s_available.store(false, std::memory_order_release);
 		s_enabledRequested.store(false, std::memory_order_release);
@@ -604,6 +613,7 @@ SwitchLSFGDekoState SwitchLSFG_PollDeko() {
 	state.active = state.enabled && GetUIState() == UISTATE_INGAME && !(state.speedControlState & 1);
 	state.flowScale = FlowScale(g_Config.fSwitchFrameGenerationFlowScale);
 	state.performance = g_Config.bSwitchFrameGenerationPerformance;
+	state.lsfg4 = g_Config.iSwitchFrameGenerationModel == 1;
 	state.mode = ConfiguredMode();
 	state.multiplier = ConfiguredMultiplier();
 	state.targetFps = ConfiguredTargetFps();

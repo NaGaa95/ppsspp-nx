@@ -18,6 +18,9 @@ else()
 endif()
 configure_file(version.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/include/lsfg/common/version.hpp" @ONLY)
 
+# (Lossless Scaling 3.3's shaders and LSFG 4, also for the Vulkan frame generation)
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../lsfg-shared" "${CMAKE_BINARY_DIR}/lsfg-shared")
+
 add_library(SwitchLsfgDekoShaders STATIC
   src/binding.cpp src/cache_format.cpp src/cache_load.cpp src/cache_store.cpp
   src/compile_uam.cpp src/dksh.cpp src/error.cpp src/image_graph.cpp
@@ -28,7 +31,7 @@ target_include_directories(SwitchLsfgDekoShaders PUBLIC
   PRIVATE "${CMAKE_SOURCE_DIR}/Common/GPU/Deko3D")
 set_target_properties(SwitchLsfgDekoShaders PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_compile_options(SwitchLsfgDekoShaders PRIVATE -fexceptions)
-target_link_libraries(SwitchLsfgDekoShaders PRIVATE spirv-cross-glsl uam)
+target_link_libraries(SwitchLsfgDekoShaders PRIVATE lsfg-shared spirv-cross-glsl uam)
 
 add_library(SwitchLsfgDekoPrepare STATIC "${CMAKE_SOURCE_DIR}/Common/GPU/Deko3D/LSFGShaders.cpp")
 set_target_properties(SwitchLsfgDekoPrepare PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

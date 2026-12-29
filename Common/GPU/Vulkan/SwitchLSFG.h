@@ -8,6 +8,8 @@
 // Lossless.dll: the one in sdmc:/config/lsfg/, the folder homebrew share, else the one in PPSSPP's own folder.
 const char* SwitchLSFG_DllPath();
 bool SwitchLSFG_DllInstalled();
+// Whether it has shaders in half precision: Lossless Scaling 3.3 and later do not. Reads the file.
+bool SwitchLSFG_DllHasFp16();
 // Moves PPSSPP's own Lossless.dll to sdmc:/config/lsfg/, unless one is there already.
 void SwitchLSFG_ShareDll();
 
@@ -27,6 +29,7 @@ struct SwitchLSFGDekoState {
 	uint32_t speedControlState = 0;
 	float flowScale = 0.25f;
 	bool performance = true;
+	bool lsfg4 = false;  // LSFG 4 if Lossless.dll has it, else LSFG 3.1
 	bool highRefresh = false;  // the 120 Hz output option (Switch 2)
 	SwitchLSFGMode mode = SwitchLSFGMode::Adaptive;
 	uint32_t multiplier = 2;

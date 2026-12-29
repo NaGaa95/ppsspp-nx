@@ -119,6 +119,20 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 		});
 	}
 
+	page->Custom("Model", [host](UI::ViewGroup *parent) -> UI::View * {
+		static const char *names[] = { "LSFG 3.1", "LSFG 4" };
+		static int model;
+		model = g_Config.iSwitchFrameGenerationModel == 1 ? 1 : 0;
+		PopupMultiChoice *choice = parent->Add(new PopupMultiChoice(&model, "Model",
+			names, 0, (int)std::size(names), I18NCat::GRAPHICS, host->PageScreenManager()));
+		choice->OnChoice.Add([host](UI::EventParams &) {
+			g_Config.iSwitchFrameGenerationModel = model;
+			if (host)
+				host->RecreatePageViews();
+		});
+		return choice;
+	}).Visible(lsfgShown).EnabledFunc(lsfgEditable);
+
 	page->Custom("Mode", [host](UI::ViewGroup *parent) -> UI::View * {
 		static const char *names[] = { "Fixed", "Adaptive" };
 		static int mode;
@@ -180,13 +194,15 @@ void BuildSwitchFrameGenPage(SettingsPage *page) {
 		return choice;
 	}).Visible(lsfgShown).EnabledFunc(lsfgEditable);
 
+	// LSFG 4 has no lighter shaders. A Lossless.dll that has FP16 is older and runs LSFG 3.1.
+	const bool hasFp16 = SwitchLSFG_DllHasFp16();
 	page->Bool(&g_Config.bSwitchFrameGenerationPerformance, "Performance mode")
-		.Visible(lsfgShown)
+		.Visible(lsfgShown && (g_Config.iSwitchFrameGenerationModel != 1 || hasFp16))
 		.EnabledFunc(lsfgEditable);
 
 #if defined(__SWITCH2__)
 	page->Bool(&g_Config.bSwitchFrameGenerationFp16, "Half-precision (FP16)")
-		.Visible(lsfgShown)
+		.Visible(lsfgShown && hasFp16)
 		.EnabledFunc([live, isDeko, lsfgEditable] { return (isDeko || !live) && lsfgEditable(); })
 		.Hint(SettingText::Raw("Switch 2 only. Uses FP16 compute shaders with automatic FP32 fallback."));
 

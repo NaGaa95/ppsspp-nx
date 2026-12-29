@@ -251,7 +251,7 @@ int main(int argc, char **argv) {
 	TestPacing();
 	std::atomic<bool> cancel{false};
 	for (bool performance : {true, false}) {
-		const auto prepared = Deko3DLSFG::PrepareShaders(performance, false, cancel, argv[1], argv[2]);
+		const auto prepared = Deko3DLSFG::PrepareShaders(performance, false, false, cancel, argv[1], argv[2]);
 		if (!prepared.error.empty()) {
 			fprintf(stderr, "%s\n", prepared.error.c_str());
 			return 1;
@@ -260,7 +260,7 @@ int main(int argc, char **argv) {
 		assert(lsfg::succeeded(lsfg::cache::read(prepared.directory, cache)) && cache.passes.size() == 25);
 		const auto manifest = std::filesystem::path(prepared.directory) / "manifest.bin";
 		const auto modified = std::filesystem::last_write_time(manifest);
-		assert(Deko3DLSFG::PrepareShaders(performance, false, cancel, argv[1], argv[2]).error.empty());
+		assert(Deko3DLSFG::PrepareShaders(performance, false, false, cancel, argv[1], argv[2]).error.empty());
 		assert(std::filesystem::last_write_time(manifest) == modified);
 		for (unsigned flow : {4U, 2U}) {
 			for (const auto size : {std::pair{1280u, 720u}, {1920u, 1080u}}) {
@@ -306,7 +306,7 @@ int main(int argc, char **argv) {
 		Drain();
 	}
 	cancel = true;
-	assert(Deko3DLSFG::PrepareShaders(true, false, cancel, argv[1], argv[2]).cancelled);
+	assert(Deko3DLSFG::PrepareShaders(true, false, false, cancel, argv[1], argv[2]).cancelled);
 	printf("Native LSFG checks passed: real DLL shaders, warm caches, pacing, descriptors, image hazards, "
 		   "no per-frame allocation, retirement, allocation failures, memory budget, cancellation. Peak fake GPU bytes=%zu\n",
 		   peakBytes);

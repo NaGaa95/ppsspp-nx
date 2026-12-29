@@ -30,6 +30,7 @@ bool EnableNvkNoCbuf() { return true; }
 uint64_t MonotonicNs() { return now; }
 struct {
 	bool bSwitchFrameGeneration = true, bSwitchFrameGenerationPerformance = true;
+	int iSwitchFrameGenerationModel = 0;
 	float fSwitchFrameGenerationFlowScale = .25f;
 	int iSwitchFrameGenerationMode = 1, iSwitchFrameGenerationMultiplier = 2, iSwitchFrameGenerationTargetFps = 0;
 	bool bSwitchFrameGenerationFp16 = false;

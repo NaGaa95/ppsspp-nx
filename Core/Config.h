@@ -347,6 +347,7 @@ public:
 	bool bVSync;
 	bool bLowLatencyPresent;
 	bool bSwitchFrameGeneration = false;
+	int iSwitchFrameGenerationModel = 0;  // 0 = LSFG 3.1, 1 = LSFG 4 (needs Lossless Scaling 3.3's DLL)
 	// 0 = Fixed (2x-4x), 1 = Adaptive (matches SwitchLSFGMode).
 	int iSwitchFrameGenerationMode = 1;
 	int iSwitchFrameGenerationMultiplier = 2;

@@ -799,12 +799,14 @@ endmacro()
 add_subdirectory(ext)
 
 if(USE_LIBNX)
+	include_directories(ext/lsfg-shared/public)
 	file(GLOB_RECURSE SWITCH_LSFG_SOURCES CONFIGURE_DEPENDS
 		"${CMAKE_CURRENT_SOURCE_DIR}/ext/lsfg-vk/lsfg-vk-common/src/*.cpp"
 		"${CMAKE_CURRENT_SOURCE_DIR}/ext/lsfg-vk/lsfg-vk-backend/src/*.cpp")
 	add_library(SwitchLsfgBackend STATIC
 		Common/GPU/Vulkan/lsfg/lsfg_bridge.cpp
 		${SWITCH_LSFG_SOURCES})
+	target_link_libraries(SwitchLsfgBackend PRIVATE lsfg-shared)
 	set_target_properties(SwitchLsfgBackend PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 	target_include_directories(SwitchLsfgBackend PRIVATE
 		"${CMAKE_CURRENT_SOURCE_DIR}/Common/GPU/Vulkan/lsfg"

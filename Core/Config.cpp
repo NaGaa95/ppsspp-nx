@@ -1050,6 +1050,7 @@ static constexpr ConfigSetting graphicsSettings[] = {
 		.Label(I18NCat::GRAPHICS, "Device"),
 #if PPSSPP_PLATFORM(SWITCH)
 	ConfigSetting("SwitchFrameGeneration", SETTING(g_Config, bSwitchFrameGeneration), false, CfgFlag::PER_GAME),
+	ConfigSetting("SwitchFrameGenerationModel", SETTING(g_Config, iSwitchFrameGenerationModel), 0, CfgFlag::PER_GAME),
 	ConfigSetting("SwitchFrameGenerationMode", SETTING(g_Config, iSwitchFrameGenerationMode), 1, CfgFlag::PER_GAME),
 	ConfigSetting("SwitchFrameGenerationMultiplier", SETTING(g_Config, iSwitchFrameGenerationMultiplier), 2, CfgFlag::PER_GAME),
 	ConfigSetting("SwitchFrameGenerationTargetFps", SETTING(g_Config, iSwitchFrameGenerationTargetFps), 0, CfgFlag::PER_GAME),

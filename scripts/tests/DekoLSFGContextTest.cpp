@@ -42,6 +42,7 @@ struct {
 	bool bSwitchFrameGeneration = true;
 	float fSwitchFrameGenerationFlowScale = .25f;
 	bool bSwitchFrameGenerationPerformance = true;
+	int iSwitchFrameGenerationModel = 0;
 	int iSwitchFrameGenerationMode = 1;
 	int iSwitchFrameGenerationMultiplier = 2;
 	int iSwitchFrameGenerationTargetFps = 0;
@@ -195,7 +196,7 @@ std::unique_ptr<FrameGenerator> CreateFrameGenerator(Services, Config, const std
 	assert(!directory.empty() && width == 1280 && height == 720);
 	return failInitialization ? nullptr : std::make_unique<FrameGenerator>();
 }
-PreparedShaders PrepareShaders(bool performance, bool requestFp16, const std::atomic<bool> &cancel, const std::string &, const std::string &) {
+PreparedShaders PrepareShaders(bool performance, bool requestFp16, bool, const std::atomic<bool> &cancel, const std::string &, const std::string &) {
 	std::this_thread::sleep_for(std::chrono::milliseconds(2));
 	PreparedShaders result;
 	result.cancelled = cancel;

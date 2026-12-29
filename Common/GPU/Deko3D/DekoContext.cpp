@@ -557,9 +557,10 @@ private:
 	struct PreparedShaderCacheEntry {
 		std::string directory;
 		bool usedFp16 = false;
+		bool usedLsfg4 = false;
 	};
-	PreparedShaderCacheEntry frameShaderCache_[4]; // (performance ? 1 : 0) | (fp16 ? 2 : 0)
-	bool framePreparationAttempted_[4]{};
+	PreparedShaderCacheEntry frameShaderCache_[8]; // (performance ? 1 : 0) | (fp16 ? 2 : 0) | (lsfg4 ? 4 : 0)
+	bool framePreparationAttempted_[8]{};
 	std::future<Deko3DLSFG::PreparedShaders> framePreparation_;
 	// (made with the first shader, under CreateNativeShader's lock)
 	std::unique_ptr<Deko3DShaderDiskCache> shaderDiskCache_;
@@ -567,6 +568,7 @@ private:
 	std::shared_ptr<std::atomic<bool>> framePreparationCancel_;
 	std::string frameShaderDirectory_;
 	bool framePreparedFp16_ = false, framePreparationFp16_ = false;
+	bool framePreparedLsfg4_ = false, framePreparationLsfg4_ = false;
 	bool framePreparationPerformance_ = true, framePreparationStarted_ = false, frameGenerationFailed_ = false;
 	uint64_t lastUniqueFrameSeq_ = 0;
 	bool initialized_ = false;
@@ -1101,10 +1103,12 @@ void Context::UpdateFrameGeneration() {
 	config.flowDenominator = state.flowScale >= 1.f ? 1u : state.flowScale >= .5f ? 2u : 4u;
 	config.generatedFrames = SwitchLSFGScheduler::RequiredGeneratedCapacity(schedCfg);
 	config.useFp16 = framePreparedFp16_;
+	config.lsfg4 = framePreparedLsfg4_;
 
-	const uint32_t shaderSlot = (config.performance ? 1u : 0u) | (requestFp16 ? 2u : 0u);
+	const uint32_t shaderSlot = (config.performance ? 1u : 0u) | (requestFp16 ? 2u : 0u) | (state.lsfg4 ? 4u : 0u);
 	const bool shaderOptsChanged =
-		config.performance != frameGenerationConfig_.performance || requestFp16 != frameGenerationState_.fp16;
+		config.performance != frameGenerationConfig_.performance || requestFp16 != frameGenerationState_.fp16 ||
+		state.lsfg4 != frameGenerationState_.lsfg4;
 	const bool changed = shaderOptsChanged || config.flowDenominator != frameGenerationConfig_.flowDenominator ||
 						 config.generatedFrames != frameGenerationConfig_.generatedFrames ||
 						 state.enabled != frameGenerationState_.enabled;
@@ -1133,12 +1137,15 @@ void Context::UpdateFrameGeneration() {
 	}
 	if (shaderOptsChanged) {
 		if (framePreparationCancel_ &&
-			(framePreparationPerformance_ != config.performance || framePreparationFp16_ != requestFp16)) {
+			(framePreparationPerformance_ != config.performance || framePreparationFp16_ != requestFp16 ||
+			 framePreparationLsfg4_ != state.lsfg4)) {
 			framePreparationCancel_->store(true, std::memory_order_release);
 		}
 		frameShaderDirectory_.clear();
 		framePreparedFp16_ = false;
 		config.useFp16 = false;
+		framePreparedLsfg4_ = false;
+		config.lsfg4 = false;
 	}
 	frameGenerationConfig_ = config;
 	frameGenerationState_ = state;
@@ -1160,20 +1167,22 @@ void Context::UpdateFrameGeneration() {
 		auto prepared = framePreparation_.get();
 		framePreparationCancel_.reset();
 		framePreparationStarted_ = false;
-		const uint32_t finishedSlot = (framePreparationPerformance_ ? 1u : 0u) | (framePreparationFp16_ ? 2u : 0u);
+		const uint32_t finishedSlot = (framePreparationPerformance_ ? 1u : 0u) | (framePreparationFp16_ ? 2u : 0u) |
+									  (framePreparationLsfg4_ ? 4u : 0u);
 		if (!prepared.cancelled) {
 			if (prepared.error.empty()) {
 				frameShaderCache_[finishedSlot].directory = std::move(prepared.directory);
 				frameShaderCache_[finishedSlot].usedFp16 = prepared.usedFp16;
+				frameShaderCache_[finishedSlot].usedLsfg4 = prepared.usedLsfg4;
 				framePreparationAttempted_[finishedSlot] = false;
-				INFO_LOG(Log::G3D, "LSFG shaders ready in %s (%s, cache %s, dll+sha256=%ums, %s=%ums)",
-						 frameShaderCache_[finishedSlot].directory.c_str(), prepared.usedFp16 ? "fp16" : "fp32",
+				INFO_LOG(Log::G3D, "LSFG %s shaders ready in %s (%s, cache %s, dll+sha256=%ums, %s=%ums)",
+						 prepared.usedLsfg4 ? "4" : "3.1", frameShaderCache_[finishedSlot].directory.c_str(), prepared.usedFp16 ? "fp16" : "fp32",
 						 prepared.cacheHit ? "HIT" : "MISS", prepared.readHashMs,
 						 prepared.cacheHit ? "load" : "compile", prepared.prepareMs);
 			} else {
 				framePreparationAttempted_[finishedSlot] = true;
 				if (state.enabled && framePreparationPerformance_ == config.performance &&
-					framePreparationFp16_ == requestFp16) {
+					framePreparationFp16_ == requestFp16 && framePreparationLsfg4_ == state.lsfg4) {
 					frameGenerationFailed_ = true;
 					ERROR_LOG(Log::G3D, "LSFG shader preparation failed: %s", prepared.error.c_str());
 				}
@@ -1185,6 +1194,9 @@ void Context::UpdateFrameGeneration() {
 		framePreparedFp16_ = frameShaderCache_[shaderSlot].usedFp16;
 		config.useFp16 = framePreparedFp16_;
 		frameGenerationConfig_.useFp16 = framePreparedFp16_;
+		framePreparedLsfg4_ = frameShaderCache_[shaderSlot].usedLsfg4;
+		config.lsfg4 = framePreparedLsfg4_;
+		frameGenerationConfig_.lsfg4 = framePreparedLsfg4_;
 	}
 	// Pre-warm shaders in the background as soon as LSFG is prepared so toggling in-game is instant.
 	if (!framePreparation_.valid() && frameShaderDirectory_.empty() && !frameGenerationFailed_ &&
@@ -1192,12 +1204,13 @@ void Context::UpdateFrameGeneration() {
 		framePreparationStarted_ = true;
 		framePreparationPerformance_ = config.performance;
 		framePreparationFp16_ = requestFp16;
+		framePreparationLsfg4_ = state.lsfg4;
 		framePreparationCancel_ = std::make_shared<std::atomic<bool>>(false);
 		auto task = std::make_shared<std::packaged_task<Deko3DLSFG::PreparedShaders()>>(
-			[performance = config.performance, fp16 = requestFp16, cancel = framePreparationCancel_] {
+			[performance = config.performance, fp16 = requestFp16, lsfg4 = state.lsfg4, cancel = framePreparationCancel_] {
 				SetCurrentThreadName("DekoLSFGShaders");
 				SetCurrentThreadAffinity(ThreadAffinityRole::BACKGROUND);
-				return Deko3DLSFG::PrepareShaders(performance, fp16, *cancel);
+				return Deko3DLSFG::PrepareShaders(performance, fp16, lsfg4, *cancel);
 			});
 		framePreparation_ = task->get_future();
 		framePreparationThread_ = std::thread([task] { (*task)(); });

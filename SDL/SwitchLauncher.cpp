@@ -5572,6 +5572,7 @@ void Launcher::DisplayLayoutSettings() {
 }
 
 void Launcher::FrameGeneration(Entry *entry) {
+	const bool hasFp16 = SwitchLSFG_DllHasFp16();
 	Rows("Frame Generation", [&] {
 		static const char *const flowNames[] = {"Quarter resolution", "Half resolution", "Full resolution"};
 		static constexpr float flowScales[] = {0.25f, 0.5f, 1.0f};
@@ -5625,6 +5626,12 @@ void Launcher::FrameGeneration(Entry *entry) {
 		rows.push_back(std::move(dllRow));
 
 		rows.push_back(
+			{"Model", Stepped(g_Config.iSwitchFrameGenerationModel == 1 ? "LSFG 4" : "LSFG 3.1"),
+			 [](int) { g_Config.iSwitchFrameGenerationModel = g_Config.iSwitchFrameGenerationModel == 1 ? 0 : 1; },
+			 ResetTo(&g_Config.iSwitchFrameGenerationModel, 0), fgOn,
+			 std::string(Tr("LSFG 4 needs the Lossless.dll of Lossless Scaling 3.3 or later. With an older one, LSFG 3.1 runs."))});
+
+		rows.push_back(
 			{"Mode", Stepped(modeNames[modeIndex]),
 			 [](int) { g_Config.iSwitchFrameGenerationMode = g_Config.iSwitchFrameGenerationMode == 0 ? 1 : 0; },
 			 ResetTo(&g_Config.iSwitchFrameGenerationMode, 1), fgOn});
@@ -5660,17 +5667,22 @@ void Launcher::FrameGeneration(Entry *entry) {
 			{"Flow resolution", Stepped(flowNames[FlowIndex()]),
 			 [](int d) { g_Config.fSwitchFrameGenerationFlowScale = flowScales[(FlowIndex() + (d < 0 ? 2 : 1)) % 3]; },
 			 ResetTo(&g_Config.fSwitchFrameGenerationFlowScale, SWITCH_LSFG_DEFAULT_FLOW_SCALE), fgOn});
-		rows.push_back(
-			{"Performance mode", Toggle{g_Config.bSwitchFrameGenerationPerformance},
-			 [](int) { g_Config.bSwitchFrameGenerationPerformance = !g_Config.bSwitchFrameGenerationPerformance; },
-			 ResetTo(&g_Config.bSwitchFrameGenerationPerformance, true), fgOn});
+		// LSFG 4 has no lighter shaders. A Lossless.dll that has FP16 is older and runs LSFG 3.1.
+		if (g_Config.iSwitchFrameGenerationModel != 1 || hasFp16) {
+			rows.push_back(
+				{"Performance mode", Toggle{g_Config.bSwitchFrameGenerationPerformance},
+				 [](int) { g_Config.bSwitchFrameGenerationPerformance = !g_Config.bSwitchFrameGenerationPerformance; },
+				 ResetTo(&g_Config.bSwitchFrameGenerationPerformance, true), fgOn});
+		}
 #if defined(__SWITCH2__)
-		rows.push_back(
-			{"Half-precision (FP16)", Toggle{g_Config.bSwitchFrameGenerationFp16},
-			 [](int) { g_Config.bSwitchFrameGenerationFp16 = !g_Config.bSwitchFrameGenerationFp16; },
-			 ResetTo(&g_Config.bSwitchFrameGenerationFp16, false), fgOn,
-			 std::string(Tr("Requests FP16 compute shaders on Switch 2 (Vulkan shaderFloat16 and Drako3D). "
-							"Falls back automatically to FP32 if unsupported."))});
+		if (hasFp16) {
+			rows.push_back(
+				{"Half-precision (FP16)", Toggle{g_Config.bSwitchFrameGenerationFp16},
+				 [](int) { g_Config.bSwitchFrameGenerationFp16 = !g_Config.bSwitchFrameGenerationFp16; },
+				 ResetTo(&g_Config.bSwitchFrameGenerationFp16, false), fgOn,
+				 std::string(Tr("Requests FP16 compute shaders on Switch 2 (Vulkan shaderFloat16 and Drako3D). "
+								"Falls back automatically to FP32 if unsupported."))});
+		}
 		rows.push_back(
 			{"120 Hz Docked Mode", Toggle{g_Config.bSwitchFrameGeneration120Hz},
 			 [](int) { g_Config.bSwitchFrameGeneration120Hz = !g_Config.bSwitchFrameGeneration120Hz; },
