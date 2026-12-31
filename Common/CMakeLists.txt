@@ -459,7 +459,7 @@ if(USE_LIBNX)
 	target_sources(Common PRIVATE GPU/Deko3D/ShaderDiskCache.cpp GPU/Deko3D/ShaderDiskCache.h)
 	if(PPSSPP_SWITCH2)
 		# Switch 2: drako3d (deko3d's API on the Ampere GPU), the platform helpers, and the shader compiler bridge on uam2rt.
-		target_sources(Common PRIVATE nx2_platform.c nx2_platform.h nx2_gameshare.c nx2_gameshare.h GPU/Deko3D/UamBridgeSwitch2.cpp)
+		target_sources(Common PRIVATE nx2_platform.c nx2_platform.h nx2_gameshare.c nx2_gameshare.h nx2_fps.c nx2_fps.h GPU/Deko3D/UamBridgeSwitch2.cpp)
 		find_library(PPSSPP_DEKO3D_LIBRARY NAMES drako3d REQUIRED)
 	else()
 		find_library(PPSSPP_DEKO3D_LIBRARY NAMES deko3d REQUIRED)
