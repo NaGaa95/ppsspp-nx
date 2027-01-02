@@ -19,6 +19,38 @@
 #include "UI/ChatScreen.h"
 #include "UI/PopupScreens.h"
 
+// For the Switch: a connected keyboard types right into the field, while a tap or the controller's
+// confirm button asks for the system's keyboard.
+class SoftKeyboardTextEdit : public UI::TextEdit {
+public:
+	using UI::TextEdit::TextEdit;
+
+	bool Key(const KeyInput &key) override {
+		if (HasFocus() && (key.flags & KeyInputFlags::DOWN) && key.deviceId != DEVICE_ID_KEYBOARD && UI::IsAcceptKey(key)) {
+			AskForKeyboard();
+			return true;
+		}
+		return TextEdit::Key(key);
+	}
+
+	bool Touch(const TouchInput &touch) override {
+		const bool retval = TextEdit::Touch(touch);
+		if ((touch.flags & TouchInputFlags::DOWN) && bounds_.Contains(touch.x, touch.y)) {
+			AskForKeyboard();
+		}
+		return retval;
+	}
+
+	UI::Event OnKeyboard;
+
+private:
+	void AskForKeyboard() {
+		UI::EventParams e{};
+		e.v = this;
+		OnKeyboard.Trigger(e);
+	}
+};
+
 void ChatMenu::CreateContents(UI::ViewGroup *parent) {
 	using namespace UI;
 	auto n = GetI18NCategory(I18NCat::NETWORKING);
@@ -32,7 +64,14 @@ void ChatMenu::CreateContents(UI::ViewGroup *parent) {
 
 	if (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) == DEVICE_TYPE_DESKTOP) {
 		// We have direct keyboard input.
-		chatEdit_ = bottom->Add(new TextEdit("", n->T("Chat message"), n->T("Chat Here"), new LinearLayoutParams(1.0, Gravity::G_VCENTER)));
+		LinearLayoutParams *editParams = new LinearLayoutParams(1.0, Gravity::G_VCENTER);
+		if (System_GetPropertyBool(SYSPROP_KEYBOARD_IS_SOFT) && System_GetPropertyBool(SYSPROP_HAS_TEXT_INPUT_DIALOG)) {
+			SoftKeyboardTextEdit *edit = bottom->Add(new SoftKeyboardTextEdit("", n->T("Chat message"), n->T("Chat Here"), editParams));
+			edit->OnKeyboard.Handle(this, &ChatMenu::OnAskForChatMessage);
+			chatEdit_ = edit;
+		} else {
+			chatEdit_ = bottom->Add(new TextEdit("", n->T("Chat message"), n->T("Chat Here"), editParams));
+		}
 		chatEdit_->SetPadding(Margins(12, 16));
 		Choice *send = bottom->Add(new Choice(ImageID("I_SEND"), new LinearLayoutParams(WRAP_CONTENT, WRAP_CONTENT)));
 		send->OnClick.Handle(this, &ChatMenu::OnSubmitMessage);
