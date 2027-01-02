@@ -133,6 +133,7 @@ static const HardHashTableEntry hardcodedHashes[] = {
 	{ 0x1616ee7052542059, 48, "vtfm_t", },
 	{ 0x16965ca11a4e7dac, 104, "vmmul_q_transp", },
 	{ 0x16afe830a5dd2de2, 40, "vdiv_q", },
+	{ 0x17f3922f59ee6af7, 496, "pes_menu_text", }, // PES 2012-2014, and eFootball mods
 	{ 0x181b963854b3045f, 1736, "zuma_pad_analog", }, // Zuma
 	{ 0x184e834a63a79016, 32, "isnanf", },
 	{ 0x1874ee898c7b9f16, 512, "kokoroconnect_download_frame", }, // Kokoro Connect Yochi Random
@@ -535,6 +536,9 @@ static const HardHashTableEntry hardcodedHashes[] = {
 	{ 0x249a3c5981c73480, 1472, "openseason_data_decode", },  // Open Season
 	{ 0x795d940ad0a605f8, 40, "gow_fps_hack", }, // God of War (all)
 	{ 0x4c75043b7b0c643b, 512, "gow_vortex_hack", }, // God of War: Ghost of Sparta vortex timer hack, avoids softlock #8299
+	{ 0x34ce35b8e39c897a, 204, "gow_anim_update", }, // God of War: Ghost of Sparta (issue #14958)
+	{ 0x5d64badbf1ef17f8, 484, "gow_anim_sample", }, // God of War: Ghost of Sparta (issue #14958)
+	{ 0xe9c1ce4bc0b3c79a, 416, "gow_anim_sample_2", }, // God of War: Ghost of Sparta (issue #14958)
 	{ 0x7624dde603717640, 288, "ZZT3_select_hack", }, // Zettai Zetsumei Toshi 3 - bypasses softlock on character select screen #4901
 	{ 0x0dc5ca84f707863c, 452, "blitz_fps_hack", }, // Blitz: Overtime
 	{ 0xf93d3cd093595a6c, 856, "brian_lara_fps_hack", }, // Brian Lara 2007: Pressure Play

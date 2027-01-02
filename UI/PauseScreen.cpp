@@ -1003,7 +1003,7 @@ std::string GetConfirmExitMessage() {
 		return confirmMessage;
 	}
 
-	if (IsNetworkConnected()) {
+	if (g_Config.bAskForExitConfirmationWhenOnline && IsNetworkConnected()) {
 		auto nw = GetI18NCategory(I18NCat::NETWORKING);
 		confirmMessage += nw->T("Network connected");
 		confirmMessage += '\n';

@@ -20,6 +20,7 @@
 #include "SDL/SwitchLauncher.h"
 #endif
 
+#include <algorithm>
 #include <functional>
 
 using namespace std::placeholders;
@@ -64,6 +65,7 @@ using namespace std::placeholders;
 #include "Core/Reporting.h"
 #include "Core/Util/PathUtil.h"
 #include "Core/System.h"
+#include "Core/TiltEventProcessor.h"
 #include "GPU/Common/FramebufferManagerCommon.h"
 #include "GPU/Common/PresentationCommon.h"
 #include "GPU/GPUState.h"
@@ -549,7 +551,7 @@ void EmuScreen::bootComplete() {
 	}
 #endif
 
-	if (Core_GetPowerSaving()) {
+	if (Core_GetPowerSaving() && g_Config.bShowPowerSavingWarning) {
 		auto sy = GetI18NCategory(I18NCat::SYSTEM);
 #ifdef __ANDROID__
 		g_OSD.Show(OSDType::MESSAGE_WARNING, sy->T("WARNING: Android battery save mode is on"), 2.0f, "core_powerSaving");
@@ -594,6 +596,7 @@ EmuScreen::~EmuScreen() {
 	SwitchLSFG_ResetSession();
 #endif
 	g_controlMapper.RemoveListener(this);
+	TiltEventProcessor::SetTiltHold(false);
 
 	std::string gameID = g_paramSFO.GetValueString("DISC_ID");
 	g_Config.TimeTracker().Stop(gameID);
@@ -676,6 +679,17 @@ void EmuScreen::dialogFinished(const Screen *dialog, DialogResult result) {
 
 void EmuScreen::focusChanged(ScreenFocusChange focusChange) {
 	UIScreen::focusChanged(focusChange);
+
+	if (focusChange == ScreenFocusChange::FOCUS_LOST_TOP) {
+		// OnVKey ignores the release if it comes while another screen is on top. Drop queued presses too.
+		{
+			std::lock_guard<std::mutex> lock(queuedVirtKeysLock_);
+			queuedVirtKeys_.erase(std::remove_if(queuedVirtKeys_.begin(), queuedVirtKeys_.end(), [](const std::pair<VirtKey, bool> &key) {
+				return key.first == VIRTKEY_TILT_HOLD;
+			}), queuedVirtKeys_.end());
+		}
+		TiltEventProcessor::SetTiltHold(false);
+	}
 
 	std::string gameID = g_paramSFO.GetValueString("DISC_ID");
 	if (gameID.empty()) {
@@ -838,6 +852,9 @@ void EmuScreen::sendMessage(UIMessage message, const char *value) {
 				RecreateViews();
 			}
 		}
+	} else if (message == UIMessage::CLOSE_CHAT_SCREEN) {
+		// Leave the message (or the notice about being offline) visible for a moment.
+		closeChatTime_ = time_now_d() + 0.35;
 	} else if (message == UIMessage::APP_RESUMED && screenManager()->topScreen() == this) {
 		if (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) == DEVICE_TYPE_TV) {
 			// A TV has no built-in back button, so this is the fallback way to get into the menu.
@@ -941,33 +958,27 @@ void EmuScreen::ProcessVKey(VirtKey virtKey, bool down) {
 			g_Config.bTiltInputEnabled = !g_Config.bTiltInputEnabled;
 			if (!g_Config.bTiltInputEnabled) {
 				// Reset whatever got tilted.
-				switch (g_Config.iTiltInputType) {
-				case TILT_ANALOG:
-					__CtrlSetAnalogXY(CTRL_STICK_LEFT, 0, 0);
-					break;
-				case TILT_ANALOG_RIGHT:
-					__CtrlSetAnalogXY(CTRL_STICK_RIGHT, 0, 0);
-					break;
-				case TILT_ACTION_BUTTON:
-					__CtrlUpdateButtons(0, CTRL_CROSS | CTRL_CIRCLE | CTRL_SQUARE | CTRL_TRIANGLE);
-					break;
-				case TILT_DPAD:
-					__CtrlUpdateButtons(0, CTRL_UP | CTRL_DOWN | CTRL_LEFT | CTRL_RIGHT);
-					break;
-				case TILT_TRIGGER_BUTTONS:
-					__CtrlUpdateButtons(0, CTRL_LTRIGGER | CTRL_RTRIGGER);
-					break;
-				}
+				TiltEventProcessor::ReleaseTilt();
 			}
 		}
 		break;
+
+	case VIRTKEY_TILT_HOLD:
+		if (down && (!g_Config.bTiltInputEnabled || g_Config.iTiltInputType == TILT_NULL)) {
+			auto co = GetI18NCategory(I18NCat::CONTROLS);
+			auto di = GetI18NCategory(I18NCat::DIALOG);
+			g_OSD.Show(OSDType::MESSAGE_INFO, ApplySafeSubstitutions("%1: %2", co->T("Tilt control"), di->T("Disabled")), "", "I_CONTROLLER", 2.5f, "tilt");
+		}
+		TiltEventProcessor::SetTiltHold(down);
+		break;
+
 	case VIRTKEY_OPENCHAT:
 		if (down) {
 			if (g_Config.bEnableNetworkChat && !g_Config.bShowImDebugger) {
 				UI::EventParams e{};
 				g_controlMapper.ForceReleaseVKey(VIRTKEY_OPENCHAT);
-				// The key press that opens the chat also arrives as a character, right after.
-				ignoreCharsUntil_ = time_now_d() + 0.2;
+				// The key press that opens the chat also arrives in key(), and as a character, right after.
+				ignoreChatShortcutUntil_ = time_now_d() + 0.2;
 				OpenChat(true);
 			}
 		}
@@ -1327,6 +1338,20 @@ InputMode EmuScreen::PassInputToMapper() const {
 	return InputMode::Keyboard | InputMode::Mouse | InputMode::Other | InputMode::ImDebuggerToggle;
 }
 
+static bool IsChatShortcut(const KeyInput &key) {
+	std::vector<KeyMap::MultiInputMapping> mappings;
+	if (!KeyMap::InputMappingsFromPspButton(VIRTKEY_OPENCHAT, &mappings, false)) {
+		return false;
+	}
+	const InputMapping input(key.deviceId, key.keyCode);
+	for (const KeyMap::MultiInputMapping &mapping : mappings) {
+		if (mapping.EqualsSingleMapping(input)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool EmuScreen::key(const KeyInput &key) {
 	// Any key skips the PSP's intro.
 	if (gameBoot_ && gameBoot_->IsPlaying()) {
@@ -1336,17 +1361,26 @@ bool EmuScreen::key(const KeyInput &key) {
 		return true;
 	}
 	// Don't type the chat hotkey into the chat it just opened.
-	if ((key.flags & KeyInputFlags::CHAR) && time_now_d() < ignoreCharsUntil_) {
+	const bool ignoreChatShortcut = time_now_d() < ignoreChatShortcutUntil_;
+	if ((key.flags & KeyInputFlags::CHAR) && ignoreChatShortcut) {
 		return true;
+	}
+	// The control mapper doesn't get key presses while the chat is open, so the shortcut is handled here.
+	if (chatMenu_ && chatMenu_->GetVisibility() == UI::V_VISIBLE && (key.flags & KeyInputFlags::DOWN) && IsChatShortcut(key)) {
+		if (ignoreChatShortcut) {
+			return true;
+		}
+		if (!ChatMenu::NeedsKey(key)) {
+			if (!(key.flags & KeyInputFlags::IS_REPEAT)) {
+				CloseChat();
+			}
+			return true;
+		}
 	}
 	bool retval = UIScreen::key(key);
 
 	if (!retval && (key.flags & KeyInputFlags::DOWN) != 0 && UI::IsEscapeKey(key)) {
-		if (chatMenu_)
-			chatMenu_->Close();
-		if (chatButton_)
-			chatButton_->SetVisibility(UI::V_VISIBLE);
-		UI::EnableFocusMovement(false);
+		CloseChat();
 		return true;
 	}
 
@@ -1389,10 +1423,7 @@ bool EmuScreen::touch(const TouchInput &touch) {
 			// Avoid pressing touch button behind the chat
 			if (!chatMenu_->Contains(touch.x, touch.y)) {
 				if ((touch.flags & TouchInputFlags::DOWN) != 0) {
-					chatMenu_->Close();
-					if (chatButton_)
-						chatButton_->SetVisibility(UI::V_VISIBLE);
-					UI::EnableFocusMovement(false);
+					CloseChat();
 				}
 			}
 		}
@@ -1608,6 +1639,7 @@ void EmuScreen::OnDevTools(UI::EventParams &params) {
 }
 
 void EmuScreen::OpenChat(bool focus) {
+	closeChatTime_ = 0.0;
 	if (!chatMenu_ && g_Config.bEnableNetworkChat) {
 		// Opened in update(), once the views have been recreated with one.
 		RecreateViews();
@@ -1640,6 +1672,21 @@ void EmuScreen::OpenChat(bool focus) {
 
 // To avoid including proAdhoc.h, which includes a lot of stuff.
 int GetChatMessageCount();
+
+void EmuScreen::CloseChat() {
+	closeChatTime_ = 0.0;
+	if (chatMenu_) {
+		if (chatMenu_->GetVisibility() == UI::V_VISIBLE) {
+			// Don't count a message that was just sent as a new one.
+			chatMessages_ = GetChatMessageCount();
+		}
+		chatMenu_->Close();
+	}
+	if (chatButton_) {
+		chatButton_->SetVisibility(UI::V_VISIBLE);
+	}
+	UI::EnableFocusMovement(false);
+}
 
 ViewLayoutMode EmuScreen::LayoutMode() const {
 	return TouchControlsLayoutMode();
@@ -1685,6 +1732,10 @@ void EmuScreen::update() {
 	if (openChatAfterCreate_ && chatMenu_) {
 		openChatAfterCreate_ = false;
 		OpenChat(openChatFocus_);
+	}
+
+	if (closeChatTime_ != 0.0 && time_now_d() >= closeChatTime_) {
+		CloseChat();
 	}
 
 	if (releaseMapperInput_) {

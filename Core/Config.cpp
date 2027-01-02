@@ -469,6 +469,8 @@ static constexpr ConfigSetting generalSettings[] = {
 		.Label(I18NCat::SYSTEM, "Record Audio"),
 	ConfigSetting("ShowSaveLoadIndicator", SETTING(g_Config, bShowSaveLoadIndicator), false, CfgFlag::DEFAULT)
 		.Label(I18NCat::DEVELOPER, "Show indicator when saving/loading"),
+	ConfigSetting("ShowPowerSavingWarning", SETTING(g_Config, bShowPowerSavingWarning), true, CfgFlag::DEFAULT)
+		.Label(I18NCat::SYSTEM, "Warn when battery save mode is on"),
 	ConfigSetting("SaveLoadResetsAVdumping", SETTING(g_Config, bSaveLoadResetsAVdumping), false, CfgFlag::DEFAULT)
 		.Label(I18NCat::SYSTEM, "Reset Recording on Save/Load State"),
 	ConfigSetting("StateSlot", SETTING(g_Config, iCurrentStateSlot), 0, CfgFlag::PER_GAME),
@@ -537,6 +539,8 @@ static constexpr ConfigSetting generalSettings[] = {
 	ConfigSetting("RemoteISOShareType", SETTING(g_Config, iRemoteISOShareType), (int)RemoteISOShareType::RECENT, CfgFlag::DEFAULT),
 	ConfigSetting("AskForExitConfirmationAfterSeconds", SETTING(g_Config, iAskForExitConfirmationAfterSeconds), 300, CfgFlag::PER_GAME)
 		.Label(I18NCat::SYSTEM, "Ask for exit confirmation after seconds").Range(0, 1200).Units("seconds").ZeroLabel("Off"),
+	ConfigSetting("AskForExitConfirmationWhenOnline", SETTING(g_Config, bAskForExitConfirmationWhenOnline), true, CfgFlag::PER_GAME)
+		.Label(I18NCat::SYSTEM, "Ask for exit confirmation when online"),
 
 #if PPSSPP_PLATFORM(ANDROID) || PPSSPP_PLATFORM(IOS)
 	ConfigSetting("ScreenRotation", SETTING(g_Config, iScreenRotation), ROTATION_AUTO, CfgFlag::DEFAULT),
@@ -1510,6 +1514,7 @@ static constexpr ConfigSetting controlSettings[] = {
 	ConfigSetting("TiltCircularDeadzone", SETTING(g_Config, bTiltCircularDeadzone), true, CfgFlag::PER_GAME),
 	ConfigSetting("TiltInputType", SETTING(g_Config, iTiltInputType), 1, CfgFlag::PER_GAME),
 	ConfigSetting("TiltInputEnabled", SETTING(g_Config, bTiltInputEnabled), false, CfgFlag::PER_GAME),
+	ConfigSetting("TiltOnlyWhileHeld", SETTING(g_Config, bTiltOnlyWhileHeld), false, CfgFlag::PER_GAME),
 	ConfigSetting("TiltUseGyro", SETTING(g_Config, bTiltUseGyro), true, CfgFlag::PER_GAME),
 
 	ConfigSetting("DisableDpadDiagonals", SETTING(g_Config, bDisableDpadDiagonals), false, CfgFlag::PER_GAME)
@@ -1637,6 +1642,8 @@ static constexpr ConfigSetting networkSettings[] = {
 		.Label(I18NCat::NETWORKING, "Chat Screen Position").Choices(chatScreenPositionNames),
 	ConfigSetting("ChatTimestamps", SETTING(g_Config, bChatTimestamps), true, CfgFlag::PER_GAME)
 		.Label(I18NCat::NETWORKING, "Show timestamps in chat"),
+	ConfigSetting("CloseChatAfterSend", SETTING(g_Config, bCloseChatAfterSend), false, CfgFlag::PER_GAME)
+		.Label(I18NCat::NETWORKING, "Close chat after sending a message"),
 	ConfigSetting("EnableQuickChat", SETTING(g_Config, bEnableQuickChat), true, CfgFlag::PER_GAME)
 		.Label(I18NCat::NETWORKING, "Enable quick chat"),
 	ConfigSetting("QuickChat1", SETTING_IDX(g_Config, sQuickChat, 0), "Quick Chat 1", CfgFlag::PER_GAME),

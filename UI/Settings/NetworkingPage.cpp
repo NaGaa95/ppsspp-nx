@@ -127,6 +127,7 @@ static void BuildChatSettingsPage(SettingsPage *page) {
 	page->Setting(&g_Config.iChatButtonPosition).Enabled(&g_Config.bEnableNetworkChat);
 	page->Setting(&g_Config.iChatScreenPosition).Enabled(&g_Config.bEnableNetworkChat);
 	page->Setting(&g_Config.bChatTimestamps).Enabled(&g_Config.bEnableNetworkChat);
+	page->Setting(&g_Config.bCloseChatAfterSend).Enabled(&g_Config.bEnableNetworkChat);
 
 	page->Header("Quick chat");
 	page->Setting(&g_Config.bEnableQuickChat).Enabled(&g_Config.bEnableNetworkChat);
@@ -278,7 +279,7 @@ void BuildNetworkingSettings(SettingsPage *page) {
 
 #endif
 	page->Header();
-	page->Link({I18NCat::NETWORKING, "Chat"}, I18NCat::NETWORKING, &BuildChatSettingsPage);
+	page->Link({I18NCat::NETWORKING, "Chat"}, I18NCat::NETWORKING, &BuildChatSettingsPage).Image(ImageID("I_CHAT"));
 
 	page->Header({ I18NCat::NETWORKING, "Misc", "Misc (default = compatibility)" });
 #if !defined(PPSSPP_SWITCH_SDL_LAUNCHER)

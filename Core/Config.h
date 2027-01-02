@@ -219,6 +219,7 @@ public:
 	bool bDumpAudio;
 	bool bSaveLoadResetsAVdumping;
 	bool bShowSaveLoadIndicator;
+	bool bShowPowerSavingWarning;  // Only Android tells us about power saving so far.
 	bool bEnableLogging;
 	bool bEnableFileLogging;
 	int iLogOutputTypes;  // enum class LogOutput
@@ -299,6 +300,7 @@ public:
 	int iMemStickSizeGB;
 	bool bLoadPlugins;
 	int iAskForExitConfirmationAfterSeconds;
+	bool bAskForExitConfirmationWhenOnline;
 	int iUIScaleFactor;  // In 8ths of powers of two.
 	int iDisableHLE;
 	bool bLLEUtilityDialogs;  // Experimental: run the firmware's utility.prx for MsgDialog and OSK.
@@ -558,6 +560,7 @@ public:
 	// 0 - no tilt, 1 - analog stick, 2 - D-Pad, 3 - Action Buttons (Tri, Cross, Square, Circle)
 	int iTiltInputType;
 	bool bTiltInputEnabled;
+	bool bTiltOnlyWhileHeld;  // Tilt only reaches the game while VIRTKEY_TILT_HOLD is held.
 	bool bTiltUseGyro;
 
 	// The four tabs (including Remote last). Values from GameBrowserViewMode.
@@ -749,6 +752,7 @@ public:
 	int iChatButtonPosition;
 	int iChatScreenPosition;
 	bool bChatTimestamps;
+	bool bCloseChatAfterSend;
 
 	bool bEnableQuickChat;
 	std::string sQuickChat[5];

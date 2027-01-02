@@ -266,6 +266,7 @@ enum class ShowStatusFlags {
 	FPS_COUNTER = 1 << 1,
 	SPEED_COUNTER = 1 << 2,
 	BATTERY_PERCENT = 1 << 3,
+	TIME = 1 << 4,
 };
 
 enum class DumpFileType {

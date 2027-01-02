@@ -1185,15 +1185,32 @@ static u32 IoDispatchDisabledError(const std::string &filename) {
 	return SCE_KERNEL_ERROR_CAN_NOT_WAIT;
 }
 
-int __IoOpenDelayUs(const char *filename) {
-	// UMD: Speed varies from 1-6ms.
+static int OpenDelayUs(FileSystemFlags flags, bool found) {
+	if (flags & FileSystemFlags::FLASH) {
+		// 0.3-1.3ms, found or not, but up to 7ms in a big directory (pspautotests umd/timing/readtiming).
+		return 1000;
+	}
+	if (flags & FileSystemFlags::UMD) {
+		// Found: Speed varies from 1-6ms.
+		// Not found: Varies between 5-10ms, could take longer if disc spins up.
+		//      TODO: Bad filename at root (disc0:/no.exist) should take ~200us.
+		// TODO: If a UMD and spun down, this can easily take 1s+.
+		return found ? 4000 : 6000;
+	}
 	// Card: Path depth matters, but typically between 10-13ms on a standard Pro Duo.
-	return pspFileSystem.FlagsFromFilename(filename) & FileSystemFlags::UMD ? 4000 : 10000;
+	return 10000;
 }
 
-int __IoReadDelayUs(int size) {
+int __IoOpenDelayUs(const char *filename) {
+	return OpenDelayUs(pspFileSystem.FlagsFromFilename(filename), true);
+}
+
+int __IoReadDelayUs(int size, FileSystemFlags flags) {
 	int us;
-	if (PSP_CoreParameter().compat.flags().ForceUMDReadSpeed || g_Config.iIOTimingMethod == IOTIMING_UMDSLOWREALISTIC) {
+	// Not for the flash: the XMB doesn't play its startup sound if mpeg_vsh.prx takes over a frame to load (#23646).
+	// The memory stick is slowed down too, since some ForceUMDReadSpeed games need that (PSN games, DLC).
+	const bool isFlash = flags & FileSystemFlags::FLASH;
+	if (!isFlash && (PSP_CoreParameter().compat.flags().ForceUMDReadSpeed || g_Config.iIOTimingMethod == IOTIMING_UMDSLOWREALISTIC)) {
 		us = size / 4.2;
 	} else {
 		us = size / 100;
@@ -1203,8 +1220,10 @@ int __IoReadDelayUs(int size) {
 
 static bool __IoRead(int &result, int id, u32 data_addr, int size, int &us) {
 	PROFILE_THIS_SCOPE("io_rw");
+	u32 error;
+	FileNode *f = id == PSP_STDIN ? nullptr : __IoGetFd(id, error);
 	// Low estimate, may be improved later from the ReadFile result.
-	us = __IoReadDelayUs(size);
+	us = __IoReadDelayUs(size, f ? pspFileSystem.FlagsFromHandle(f->handle) : FileSystemFlags::NONE);
 
 	if (id == PSP_STDIN) {
 		DEBUG_LOG(Log::sceIo, "sceIoRead STDIN");
@@ -1212,8 +1231,6 @@ static bool __IoRead(int &result, int id, u32 data_addr, int size, int &us) {
 		return true;
 	}
 
-	u32 error;
-	FileNode *f = __IoGetFd(id, error);
 	if (f) {
 		if (f->asyncBusy()) {
 			result = SCE_KERNEL_ERROR_ASYNC_BUSY;
@@ -1800,11 +1817,7 @@ static u32 sceIoOpen(const char *filename, int flags, int mode) {
 		} else if (error == (int)SCE_KERNEL_ERROR_NODEV) {
 			return hleLogError(Log::sceIo, error, "device not found");
 		} else if (error == (int)SCE_KERNEL_ERROR_ERRNO_FILE_NOT_FOUND) {
-			// UMD: Varies between 5-10ms, could take longer if disc spins up.
-			//      TODO: Bad filename at root (disc0:/no.exist) should take ~200us.
-			// Card: Path depth matters, but typically between 10-13ms on a standard Pro Duo.
-			// TODO: If a UMD and spun down, this can easily take 1s+.
-			int delay = pspFileSystem.FlagsFromFilename(filename) & FileSystemFlags::UMD ? 6000 : 10000;
+			const int delay = OpenDelayUs(pspFileSystem.FlagsFromFilename(filename), false);
 			return hleDelayResult(hleLogWarning(Log::sceIo, error, "file not found"), "file opened", delay);
 		} else {
 			return hleDelayResult(hleLogError(Log::sceIo, error), "file opened", 10000);
@@ -2799,13 +2812,13 @@ static int IoAsyncOpenDelayUs(const FileNode *f, const std::string &filename, in
 		return 80;
 	}
 	if (error == (int)SCE_KERNEL_ERROR_ERRNO_FILE_NOT_FOUND) {
-		return sys->Flags() & FileSystemFlags::UMD ? 6000 : 10000;
+		return OpenDelayUs(sys->Flags(), false);
 	}
 	if (sys->DevType(f->handle) & (PSPDevType::BLOCK | PSPDevType::EMU_LBN)) {
 		// These are fast to open, no delay or even rescheduling happens.
 		return 80;
 	}
-	return sys->Flags() & FileSystemFlags::UMD ? 4000 : 10000;
+	return OpenDelayUs(sys->Flags(), true);
 }
 
 static u32 sceIoOpenAsync(MIPSState *mips, const char *filename, int flags, int mode) {

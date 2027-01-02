@@ -34,6 +34,8 @@ they can't be dropped this way.)
 | `PVR_BAD_16BIT_TEXFORMATS` | Vulkan | all IMGTEC | ? | |
 | `PVR_UNUSED_DYNAMIC_UBO_OVERRUN` | Vulkan | all IMGTEC | BXM-8-256 | F1 2009 page faults |
 | `PVR_SHADER_COMPILE_RACE` | Vulkan | all IMGTEC | BXM-8-256 (driver 1.15), GE8320 (driver 1.13) | Creating pipelines and shader modules on several threads crashes libufwriter (`BILParseStream`) or makes garbage colors. 9 in 250 cold starts of a 38-pipeline dump (an ATV Offroad Fury Pro one). Still 9 in 250 with a lock around pipeline creation only, none in 500 with the same lock around shader module creation too. Costs 0.5 to 1.2 s more compile time at the start of a game with a full shader cache. Crash reports come from several Rogue GPUs as well (MT6765, MT6761, SC9863A). On a GE8320 with driver 1.13 (Galaxy A21), 5 of about 145 runs went wrong without the lock (4 slightly wrong images, 1 crash), and none of 200 with it. 1.20.4 crashes there the same way |
+| `ADRENO_PIPELINE_CREATE_RACE` | Vulkan | Adreno 6xx with driver 512.490 (0x801EA000) or later | Adreno 615 (driver 512.490) | Only worked around in headless, as there are no reports from the app. `vkCreateGraphicsPipelines` collects register values (blending, color outputs, shader inputs) in a static array without a lock, then copies them to the pipeline, so pipelines created on several threads can get each other's state. There's no error or crash: draws go missing, or lose their blending or textures. 23 of 420 cold starts of a 35-pipeline M.A.C.H. dump, none of 298 with the same lock as `PVR_SHADER_COMPILE_RACE`. Patching the driver in memory to lock only the function with the array also fixed it (none of 172, against 10 of 172 with the same patch and no lock). The lock makes all pipelines ready after about 760 ms instead of 150. Creating them without a `VkPipelineCache` makes it rarer (1 of 220), probably only by changing the timing, and a cache per thread doesn't help. Drivers 512.415 (a 630) and 512.842 (an 840) have the array on the stack; the ones in between 512.490 and 512.842 are unchecked. The 630 gave no wrong images in 322 runs, but 2 of them crashed because of `ADRENO_PIPELINE_CACHE_RACE` |
+| `ADRENO_PIPELINE_CACHE_RACE` | Vulkan | Adreno with a driver below 512.490 (0x801EA000) | Adreno 630 (driver 512.415) | `vkCreateGraphicsPipelines` looks up and adds shaders in the `VkPipelineCache` without taking its lock. An added entry is visible before its data pointer is set, so another thread compiling a pipeline with the same new shader reads a null pointer and crashes (`vulkan.sdm845.so` 0x1b44cc), a handful of times in several hundred cold starts. A 2 ms delay added inside the driver at that point made 10 of 20 cold starts crash, none of 20 with the same delay just before it, without a cache, or with one compile at a time. 512.490 takes the lock. Worked around with a set of caches that are each used by one compile at a time (`ShaderCompileStrategy::SEPARATE_CACHES`), which costs 3 to 8% compile time. A cache per thread is about the same, no cache costs 48%, and making only compiles that share a new shader wait costs less CPU but makes pipelines ready 27% later. The Redmi Note 4's old driver (Adreno 506, Android 7) has the same missing lock, but handles the null pointer: none of 14 cold starts crashed with the delay. Play has crashes with the same shape from newer 5xx and 610 drivers |
 | `WINDOW_ALPHA_SHOWN` | both | Meta Quest (device name `Oculus:` or `Meta:`), not in VR builds | Quest 2 (Horizon OS v210) | Not a GPU bug: the 2D panel compositor blends the window with the backbuffer's alpha, though the surface is opaque, so alpha 0 showed a black window. The presentation draws then leave alpha at the clear's 1 instead of writing the PSP's (its stencil). The OpenXR layers of VR builds ignore alpha |
 | `maxCullDistances = 0` | Vulkan | all IMGTEC | BXM-8-256 | Not a bug flag, but the same kind of workaround |
 | `ADRENO_SAMPLE_SHADING_BROKEN` | Vulkan | Adreno 6xx, 7xx, 8xx and X (not Turnip) | 840 (driver 512.842.19), 650 (Quest 2, driver 819) | With MSAA, per-sample shading (on for draws that can discard) corrupts the image in small blocks: OutRun 2006's car, scenery and HUD, white speckles in Colin McRae Rally 2005's trees. Sync validation is clean and a full barrier before each pass doesn't help. The 630 (driver 415) was fine, so this may be the driver rather than the chip; the 7xx and X1-85 are unchecked. Without it, alpha-tested edges get no antialiasing within the texture |
@@ -47,6 +49,11 @@ out to be wrong:
 - Vulkan Adreno: `NO_DEPTH_CANNOT_DISCARD_STENCIL_ADRENO` (5xx, driver below 0x80180000; and every 7xx and 8xx,
   see below), `COLORWRITEMASK_BROKEN_WITH_DEPTHTEST` (driver below 0x801EA000 or below 6xx), `UNIFORM_INDEXING_BROKEN` (5xx),
   no MSAA below 6xx.
+- `COLORWRITEMASK_BROKEN_WITH_DEPTHTEST` covers two cases, both cured by blending with factors that change nothing:
+  draws that mask out all color (Harvest Moon's clouds, #10421), and unblended draws after blended ones in the same
+  render pass (M.A.C.H.'s water, #23412). Where such a draw fails the depth test, whole blocks turn black, though the
+  depth buffer is right. The second was seen on an Adreno 506 (only at 3x) and a 630 with driver 415 (at 1x to 6x).
+  A 615 with driver 490 and an 840 don't have it.
 - Vulkan AMD: `DUAL_SOURCE_BLENDING_BROKEN` below driver 0x00407000.
 - Vulkan Mali: `EMPTY_RENDERPASS_BROKEN_MALI` (one driver), `UNIFORM_INDEXING_BROKEN` (old T8xx drivers), no
   MSAA on old drivers.
@@ -59,7 +66,15 @@ out to be wrong:
   exactly as the 840 does without it. The 630 doesn't have it. No 7xx phone was available, so it gets the
   workaround too; it's cheap, as only stencil draws without depth writes get it. These GPUs report Qualcomm chip
   IDs as device IDs (0x44050a31 on the 840, 0x36334330 on the X1-85), so this goes by the model in the name.
-  The X1-85 renders the Hitman Reborn HUD right without `ADRENO_DISCARD_DEPTH_REJECTED`.- Vulkan Turnip (Mesa's driver for Adreno) gets none of the Qualcomm workarounds. It's detected by driver ID
+  The X1-85 renders the Hitman Reborn HUD right without `ADRENO_DISCARD_DEPTH_REJECTED`.
+- Adreno 5xx on Vulkan: with `NO_DEPTH_CANNOT_DISCARD_STENCIL_ADRENO`, the shader writes `gl_FragCoord.z` to
+  `gl_FragDepth`. On an Adreno 506 (Redmi Note 4, Android 7.0) that's a 24-bit depth step below what the rasterizer
+  writes on about 8% of the pixels, and exact on the rest (tried with EQUAL and LEQUAL tests), so passes over the same
+  surface failed GEQUAL in stripes: Naruto Shippuden: Ultimate Ninja Impact, Dissidia 012, LEGO Harry Potter, LEGO
+  Pirates of the Caribbean and Wipeout Pulse. The shader now adds a step for GEQUAL and LESS. EQUAL can't be fixed that
+  way. The 7xx, 8xx and X get the same: harmless on an 840, unchecked on the others. The workaround is also only for shaders that discard, as it turns
+  off early depth testing: with both changes, Naruto at 3x on the 506 ran about 11% faster.
+- Vulkan Turnip (Mesa's driver for Adreno) gets none of the Qualcomm workarounds. It's detected by driver ID
   (`VK_DRIVER_ID_MESA_TURNIP`), since many builds don't say Turnip in the name ("Adreno 830 (git-62ac221a33)/unknown",
   "PurpleVK-public Adreno 740").
 - Vulkan PowerVR: `EQUAL_DEPTH_TEST_BROKEN` and `RASTER_DEPTH_COPY_INEXACT` on Rogue only (seen on GE8320). A
@@ -78,16 +93,6 @@ is still there, in `VulkanQueueRunner`, which checks the driver version (0xaa9c4
 (marked dead in `thin3d.h`), as they still show which GPUs had the bug.
 
 ## Known, not worked around
-
-**Adreno 5xx on Vulkan: z-fighting on coplanar draws.** Depth interpolated per pixel differs slightly from
-other GPUs, so a surface drawn again over itself with GEQUAL (or LEQUAL) fails on some rows or pixels. Seen on
-a Redmi Note 4 (Adreno 506, Android 7.0) in Dissidia 012 (the arena floor), LEGO Harry Potter: Years 1-4,
-LEGO Pirates of the Caribbean (the ground through the water), Naruto Shippuden: Ultimate Ninja Impact and
-Wipeout Pulse (the ship select screen), all badly. The Adreno 630 doesn't do it. Rounding depth to 16 bits per
-vertex doesn't help; rounding it per pixel (`GPU_ROUND_FRAGMENT_DEPTH_TO_16BIT`) fixes all of them, but writing
-fragment depth turns off early-Z, which is too expensive to turn on before a release. If it's done later, it
-should go through a per-game list like `OldAdrenoPixelDepthRoundingGL` (#16015), which already lists Naruto.
-That GL flag only applies on Android 8 and later; the Redmi has the problem on Vulkan on Android 7.0.
 
 **The fallback for dual-source blending isn't exact.** 23 dumps render differently without dual-source
 blending (found by rendering every dump on the host with and without `--disable-gpu-features=dual-source-blend`):

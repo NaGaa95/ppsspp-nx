@@ -113,6 +113,7 @@
 
 #include "Core/CmdLine.h"
 #include "Core/System.h"
+#include "Core/TiltEventProcessor.h"
 #include "Common/Data/Collections/Hashmaps.h"
 #include "Core/Util/BlockAllocator.h"
 #include "Core/Debugger/Breakpoints.h"
@@ -163,6 +164,7 @@
 #endif
 #if defined(_WIN32) && !PPSSPP_PLATFORM(UWP)
 #include "Common/Render/Text/draw_text_win.h"
+#include "Windows/Hid/DualSense.h"
 #include "Windows/Hid/DualShock.h"
 #include "Windows/Hid/HidCommon.h"
 #endif
@@ -5762,6 +5764,11 @@ static bool TestHTTPSplitHeaders() {
 }
 
 #if defined(_WIN32) && !PPSSPP_PLATFORM(UWP)
+static void SetSonyBTInputCRC(u8 *data) {
+	const u32 crc = ComputeSonyBTCRC(SONY_BT_INPUT_HEADER, data, SONY_BT_REPORT_SIZE - 4);
+	memcpy(data + SONY_BT_REPORT_SIZE - 4, &crc, 4);
+}
+
 static bool TestDualShockReports() {
 	// Left stick right, right stick up, DPAD right + cross, L1 + options, PS button and a frame
 	// counter, L2 half and R2 full.
@@ -5810,6 +5817,98 @@ static bool TestDualShockReports() {
 	EXPECT_FALSE(ParseDualShockReport(data, 3, &state));
 	EXPECT_FALSE(ParseDualShockReport(data, 0, &state));
 	EXPECT_EQ_HEX(state.buttons, (u32)PS_BTN_CROSS);
+
+	// Once we've seen good CRCs, corrupt reports are ignored. But if they keep coming, give up on the CRC.
+	data[0] = 0x11;
+	data[1] = 0xC0;
+	memcpy(data + 3, input, sizeof(input));
+	SetSonyBTInputCRC(data);
+	for (int i = 0; i < 4; i++) {
+		EXPECT_TRUE(ParseDualShockReport(data, sizeof(data), &state));
+	}
+	data[3] = 0;
+	EXPECT_FALSE(ParseDualShockReport(data, sizeof(data), &state));
+	EXPECT_EQ_INT(state.stickAxes[HID_STICK_LX], 127);
+	EXPECT_TRUE(ParseDualShockReport(data, sizeof(data), &state));
+	EXPECT_EQ_INT(state.stickAxes[HID_STICK_LX], -128);
+	return true;
+}
+
+static bool TestDualSenseReports() {
+	// The standard check value for CRC32.
+	EXPECT_EQ_HEX(~UpdateCRC32(0xFFFFFFFF, (const u8 *)"123456789", 9), 0xCBF43926);
+
+	const u32 expectedButtons = PS_DPAD_RIGHT | PS_BTN_CROSS | PS_BTN_L1 | PS_BTN_OPTIONS | PS_BTN_PS_BUTTON;
+	// Same inputs as in TestDualShockReports.
+	static const u8 basicInput[9] = {0xFF, 0x80, 0x80, 0x00, 0x22, 0x21, 0xFD, 0x80, 0xFF};
+	// Sticks, triggers, frame counter, buttons. The accelerometer is at 21, with 1G on the Y axis.
+	static const u8 fullInput[27] = {0xFF, 0x80, 0x80, 0x00, 0x80, 0xFF, 0x55, 0x22, 0x21, 0x01,
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00};
+
+	struct Layout {
+		u8 reportId;
+		int headerSize;
+		int reportSize;
+		bool full;
+	};
+	// USB, basic Bluetooth (as is, and padded), and extended Bluetooth.
+	static const Layout layouts[] = {
+		{0x01, 1, 64, true},
+		{0x01, 1, 10, false},
+		{0x01, 1, 78, false},
+		{0x31, 2, 78, true},
+	};
+	for (const Layout &layout : layouts) {
+		u8 data[78]{};
+		data[0] = layout.reportId;
+		if (layout.full) {
+			memcpy(data + layout.headerSize, fullInput, sizeof(fullInput));
+		} else {
+			memcpy(data + layout.headerSize, basicInput, sizeof(basicInput));
+		}
+		HIDControllerState state{};
+		if (layout.reportId == 0x31) {
+			// Corrupt until we set the CRC.
+			EXPECT_FALSE(ParseDualSenseReport(data, layout.reportSize, &state));
+			EXPECT_EQ_HEX(state.buttons, 0);
+			SetSonyBTInputCRC(data);
+		}
+		EXPECT_TRUE(ParseDualSenseReport(data, layout.reportSize, &state));
+		EXPECT_EQ_INT(state.stickAxes[HID_STICK_LX], 127);
+		EXPECT_EQ_INT(state.stickAxes[HID_STICK_LY], 0);
+		EXPECT_EQ_INT(state.stickAxes[HID_STICK_RX], 0);
+		EXPECT_EQ_INT(state.stickAxes[HID_STICK_RY], -128);
+		EXPECT_EQ_INT(state.triggerAxes[HID_TRIGGER_L2], 0x80);
+		EXPECT_EQ_INT(state.triggerAxes[HID_TRIGGER_R2], 0xFF);
+		EXPECT_EQ_HEX(state.buttons, expectedButtons);
+		EXPECT_EQ_INT(state.accValid, layout.full);
+		if (layout.full) {
+			EXPECT_EQ_FLOAT(state.accelerometer[2], 9.81f);
+
+			// Mute, and the extra buttons on the DualSense Edge.
+			static const u32 extraButtons[] = {PS_BTN_MUTE, PS_BTN_FN_LEFT, PS_BTN_FN_RIGHT, PS_BTN_BACK_LEFT, PS_BTN_BACK_RIGHT};
+			static const u8 extraBits[] = {0x04, 0x10, 0x20, 0x40, 0x80};
+			for (int i = 0; i < 5; i++) {
+				data[layout.headerSize + 9] = 0x01 | extraBits[i];
+				if (layout.reportId == 0x31) {
+					SetSonyBTInputCRC(data);
+				}
+				EXPECT_TRUE(ParseDualSenseReport(data, layout.reportSize, &state));
+				EXPECT_EQ_HEX(state.buttons, expectedButtons | extraButtons[i]);
+			}
+		}
+	}
+
+	// Unknown and short reports.
+	u8 data[78]{};
+	HIDControllerState state{};
+	data[0] = 0x31;
+	EXPECT_FALSE(ParseDualSenseReport(data, 14, &state));
+	data[0] = 0x05;
+	EXPECT_FALSE(ParseDualSenseReport(data, 64, &state));
+	data[0] = 0x01;
+	EXPECT_FALSE(ParseDualSenseReport(data, 3, &state));
+	EXPECT_FALSE(ParseDualSenseReport(data, 0, &state));
 	return true;
 }
 #endif
@@ -5841,6 +5940,103 @@ static bool TestRenameReplace() {
 
 	EXPECT_TRUE(File::Delete(dest));
 	return true;
+}
+
+// Tilts a device in landscape around the X axis, by an angle in radians. Returns the resulting stick Y.
+static float TiltAndReadStickY(float angle) {
+	const float g = 9.81f;
+	TiltEventProcessor::ProcessTilt(true, 0.0f, g * cosf(angle), 0.0f, g * sinf(angle), false, false, 1.0f, 1.0f);
+	float x, y;
+	__CtrlPeekAnalog(CTRL_STICK_LEFT, &x, &y);
+	return y;
+}
+
+static bool TestTiltHold() {
+	const int savedType = g_Config.iTiltInputType;
+	const bool savedEnabled = g_Config.bTiltInputEnabled;
+	const bool savedOnlyWhileHeld = g_Config.bTiltOnlyWhileHeld;
+	const float savedDeadzone = g_Config.fTiltAnalogDeadzoneRadius;
+	const float savedInverseDeadzone = g_Config.fTiltInverseDeadzone;
+
+	auto run = []() -> bool {
+		// The stick is stored in 8 bits, so the center isn't exactly 0.
+		const float center = 0.01f;
+
+		g_Config.iTiltInputType = TILT_ANALOG;
+		g_Config.bTiltInputEnabled = false;
+		g_Config.bTiltOnlyWhileHeld = true;
+		g_Config.fTiltAnalogDeadzoneRadius = 0.0f;
+		g_Config.fTiltInverseDeadzone = 0.0f;
+		TiltEventProcessor::ResetTiltEvents();
+
+		// A hold does nothing when tilt is disabled.
+		TiltEventProcessor::SetTiltHold(true);
+		TiltAndReadStickY(0.8f);
+		EXPECT_TRUE(fabsf(TiltAndReadStickY(1.0f)) < center);
+		TiltEventProcessor::SetTiltHold(false);
+
+		// Enabled but not held, only the preview moves.
+		g_Config.bTiltInputEnabled = true;
+		TiltEventProcessor::RecenterHold();
+		EXPECT_TRUE(fabsf(TiltAndReadStickY(0.8f)) < center);
+		EXPECT_TRUE(fabsf(TiltEventProcessor::rawTiltAnalogY) < center);
+		EXPECT_TRUE(fabsf(TiltAndReadStickY(1.0f)) < center);
+		EXPECT_TRUE(TiltEventProcessor::rawTiltAnalogY > 0.5f);
+
+		// The first angle in the hold is the center, and releasing centers the stick.
+		TiltEventProcessor::SetTiltHold(true);
+		EXPECT_TRUE(fabsf(TiltAndReadStickY(0.8f)) < center);
+		EXPECT_TRUE(TiltAndReadStickY(1.0f) > 0.5f);
+		EXPECT_TRUE(TiltAndReadStickY(0.6f) < -0.5f);
+		TiltEventProcessor::SetTiltHold(false);
+		EXPECT_TRUE(fabsf(TiltAndReadStickY(1.0f)) < center);
+
+		// The next hold gets a new center. A repeated press doesn't.
+		TiltEventProcessor::SetTiltHold(true);
+		EXPECT_TRUE(fabsf(TiltAndReadStickY(0.2f)) < center);
+		TiltEventProcessor::SetTiltHold(true);
+		EXPECT_TRUE(TiltAndReadStickY(0.4f) > 0.5f);
+		TiltEventProcessor::SetTiltHold(false);
+
+		// Across the point where the angle wraps around.
+		TiltEventProcessor::SetTiltHold(true);
+		EXPECT_TRUE(fabsf(TiltAndReadStickY(3.1f)) < center);
+		const float y = TiltAndReadStickY(-3.1f);
+		EXPECT_TRUE(y > 0.1f && y < 0.5f);
+		TiltEventProcessor::SetTiltHold(false);
+
+		// With tilt always on, the configured calibration is back after the hold.
+		g_Config.bTiltOnlyWhileHeld = false;
+		EXPECT_TRUE(TiltAndReadStickY(0.2f) > 0.5f);
+		TiltEventProcessor::SetTiltHold(true);
+		EXPECT_TRUE(fabsf(TiltAndReadStickY(0.2f)) < center);
+		TiltEventProcessor::SetTiltHold(false);
+		EXPECT_TRUE(TiltAndReadStickY(0.2f) > 0.5f);
+		g_Config.bTiltOnlyWhileHeld = true;
+		TiltEventProcessor::ResetTiltEvents();
+
+		// Releasing lets go of the buttons tilt pressed, but not of others.
+		g_Config.iTiltInputType = TILT_DPAD;
+		__CtrlUpdateButtons(CTRL_LEFT, 0);
+		TiltEventProcessor::SetTiltHold(true);
+		TiltAndReadStickY(0.0f);
+		TiltAndReadStickY(0.5f);
+		EXPECT_EQ_HEX(__CtrlPeekButtons(), (u32)(CTRL_LEFT | CTRL_UP));
+		TiltEventProcessor::SetTiltHold(false);
+		EXPECT_EQ_HEX(__CtrlPeekButtons(), (u32)CTRL_LEFT);
+		return true;
+	};
+	const bool result = run();
+
+	TiltEventProcessor::SetTiltHold(false);
+	TiltEventProcessor::ResetTiltEvents();
+	__CtrlUpdateButtons(0, CTRL_LEFT);
+	g_Config.iTiltInputType = savedType;
+	g_Config.bTiltInputEnabled = savedEnabled;
+	g_Config.bTiltOnlyWhileHeld = savedOnlyWhileHeld;
+	g_Config.fTiltAnalogDeadzoneRadius = savedDeadzone;
+	g_Config.fTiltInverseDeadzone = savedInverseDeadzone;
+	return result;
 }
 
 TestItem availableTests[] = {
@@ -5982,8 +6178,10 @@ TestItem availableTests[] = {
 	TEST_ITEM(HTTPSplitHeaders),
 #if defined(_WIN32) && !PPSSPP_PLATFORM(UWP)
 	TEST_ITEM(DualShockReports),
+	TEST_ITEM(DualSenseReports),
 #endif
 	TEST_ITEM(RenameReplace),
+	TEST_ITEM(TiltHold),
 };
 
 int main(int argc, const char *argv[]) {
